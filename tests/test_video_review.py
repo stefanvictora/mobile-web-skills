@@ -48,15 +48,28 @@ class VideoTests(unittest.TestCase):
                       ["--pinch", "in", "--selector", "#map", "--axis", "vertical", "--factor", "1.5"]):
             with self.subTest(flags=flags), patch.object(sys, "argv", base + flags):
                 args = arguments()
-                self.assertEqual(args.duration, .3)
-                self.assertEqual(args.direction, args.swipe or args.pinch)
+                self.assertEqual(len(args.steps), int(bool(flags)))
+                if args.steps:
+                    self.assertEqual(args.steps[0].duration, .3)
+                    self.assertEqual(args.steps[0].direction, args.swipe or args.pinch)
         for flags in (["--swipe", "up"], ["--selector", "#map"], ["--tap", "#a", "--swipe", "left"],
                       ["--pinch", "in", "--selector", " "], ["--pinch", "out", "--selector", "#m", "--factor", "1"],
-                      ["--swipe", "up", "--selector", "#a", "--axis", "vertical"], ["--duration", ".5"]):
+                      ["--swipe", "up", "--selector", "#a", "--axis", "vertical"], ["--duration", ".5"],
+                      ["--then", "--tap", "#a"], ["--tap", "#a", "--then"], ["--tap", "#a", "--then", "--swipe", "left"]):
             with self.subTest(flags=flags), patch.object(sys, "argv", base + flags):
                 with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
                     arguments()
                 self.assertEqual(error.exception.code, 2)
+
+    def test_then_keeps_step_options_local_and_recording_options_global(self):
+        argv = ["iphone.py", "record", "https://example.test/", "--pinch", "in", "--selector", ".map",
+                "--factor", "1.5", "--duration", "1.2", "--watch", ".tile", "--then", "--tap", "#next",
+                "--seconds", "2", "--then", "--pinch", "out", "--selector", ".photo", "--out", "clip"]
+        with patch.object(sys, "argv", argv):
+            args = arguments()
+        self.assertEqual([(s.kind, s.selector, s.factor, s.duration) for s in args.steps],
+                         [("pinch", ".map", 1.5, 1.2), ("tap", "#next", None, .3), ("pinch", ".photo", 2, .3)])
+        self.assertEqual((args.watch, args.seconds, args.out), ([".tile"], 2, Path("clip")))
 
     def test_frame_sheet_includes_motion_near_end_of_long_gesture(self):
         times = [0, .2, .5, 1, 2.5, 3.2, 4]

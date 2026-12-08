@@ -16,6 +16,8 @@ To use the skill across projects, copy the entire `mobile-safari-testing` folder
 
 To inspect an animation, use `record` to capture a short device video, a sheet of timestamped frames, and viewport measurements. See [Record a keyboard transition](mobile-safari-testing/SKILL.md#record-a-keyboard-transition), [Record a swipe or pinch](mobile-safari-testing/SKILL.md#record-a-swipe-or-pinch), and [Review a recording](mobile-safari-testing/SKILL.md#review-a-recording).
 
+Use `--then` to record dependent gestures in one clip, such as a carousel swipe followed by a pinch on the newly visible image. [Combine gestures in one recording](mobile-safari-testing/SKILL.md#combine-gestures-in-one-recording)
+
 ## Tests
 
 The first command runs the offline tests. The device tests use dedicated Safari tabs to verify selector taps, native scrolling, two-finger page zoom and application-handled pinches.
@@ -26,4 +28,5 @@ uv run --python 3.14 --with pymobiledevice3==11.72.0 python tests/device_selecto
 uv run --python 3.14 --with pymobiledevice3==11.72.0 python tests/device_swipe.py
 uv run --python 3.14 --with pymobiledevice3==11.72.0 python tests/device_pinch.py
 uv run --python 3.14 --with pymobiledevice3==11.72.0 --with av==19.0.2 python tests/device_record_gestures.py
+uv run --python 3.14 --with pymobiledevice3==11.72.0 --with av==19.0.2 python tests/device_record_sequence.py
 ```

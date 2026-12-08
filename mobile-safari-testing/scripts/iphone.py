@@ -16,6 +16,7 @@ import sys
 import tempfile
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -56,6 +57,58 @@ def parse_url(value):
     return urlunsplit((p.scheme, p.netloc, p.path or "/", p.query, p.fragment))
 
 
+def duration_seconds(value):
+    number = float(value)
+    if not 0 < number <= 12:
+        raise argparse.ArgumentTypeError("--duration must be greater than zero and at most 12 seconds")
+    return number
+
+
+def pinch_factor(value):
+    number = float(value)
+    if not math.isfinite(number) or number <= 1:
+        raise argparse.ArgumentTypeError("--factor must be finite and greater than 1")
+    return number
+
+
+@dataclass(frozen=True)
+class RecordStep:
+    kind: str
+    selector: str
+    direction: str | None
+    duration: float
+    factor: float | None
+    axis: str | None
+
+
+def finish_record_step(parser, args, *, required):
+    steps = args.steps
+    kinds = [name for name in ("tap", "swipe", "pinch") if getattr(args, name) is not None]
+    if not kinds and not required and all(getattr(args, name) is None for name in ("selector", "duration", "factor", "axis")):
+        return  # Manual recording.
+    prefix = f"record step {len(steps) + 1}: "
+    if len(kinds) != 1:
+        parser.error(prefix + "choose one of --tap, --swipe or --pinch; separate gestures with --then")
+    kind = kinds[0]
+    if kind == "tap" and (args.selector is not None or args.duration is not None):
+        parser.error(prefix + "use --tap CSS alone")
+    if kind != "pinch" and (args.factor is not None or args.axis is not None):
+        parser.error(prefix + "--factor and --axis require --pinch")
+    selector = args.tap if kind == "tap" else args.selector
+    if not selector or not selector.strip():
+        parser.error(prefix + ("--tap requires CSS" if kind == "tap" else "supply --selector CSS"))
+    factor = (args.factor or 2) if kind == "pinch" else None
+    axis = (args.axis or "auto") if kind == "pinch" else None
+    args.steps = (*steps, RecordStep(kind, selector, args.swipe or args.pinch, args.duration or .3, factor, axis))
+
+
+class NextRecordStep(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        finish_record_step(parser, namespace, required=True)
+        for field in ("tap", "swipe", "pinch", "selector", "duration", "factor", "axis"):
+            setattr(namespace, field, None)
+
+
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--udid", default=os.environ.get("PYMOBILEDEVICE3_UDID"),
@@ -84,11 +137,12 @@ def arguments():
             cmd.add_argument("--watch", action="append", default=[], metavar="CSS")
         if action == "record":
             cmd.add_argument("--out", type=Path, required=True, metavar="NEW_DIR")
-            gestures = cmd.add_mutually_exclusive_group()
-            gestures.add_argument("--tap", metavar="CSS", help="tap this selector while recording")
-            gestures.add_argument("--swipe", choices=SWIPE_PATHS, help="swipe on --selector while recording")
-            gestures.add_argument("--pinch", choices=("in", "out"), help="pinch on --selector while recording")
-            cmd.add_argument("--seconds", type=float, default=3, help="seconds after the gesture, or total if manual (0.25 to 12)")
+            cmd.set_defaults(steps=())
+            cmd.add_argument("--tap", metavar="CSS", help="tap this selector while recording")
+            cmd.add_argument("--swipe", choices=SWIPE_PATHS, help="swipe on --selector while recording")
+            cmd.add_argument("--pinch", choices=("in", "out"), help="pinch on --selector while recording")
+            cmd.add_argument("--then", action=NextRecordStep, nargs=0, help="start the next gesture in the same clip")
+            cmd.add_argument("--seconds", type=float, default=3, help="seconds after the final gesture, or total if manual (0.25 to 12)")
         if action == "keyboard":
             cmd.add_argument("--field", required=True, metavar="CSS")
         if action in ("keyboard", "screenshot"):
@@ -109,28 +163,18 @@ def arguments():
         if action == "pinch":
             cmd.add_argument("direction", choices=("in", "out"), help="in brings fingers together, out spreads them")
         if action in ("pinch", "record"):
-            cmd.add_argument("--factor", type=float, help="ratio of wide to narrow pinch spacing (default: 2)")
+            cmd.add_argument("--factor", type=pinch_factor, help="ratio of wide to narrow pinch spacing (default: 2)")
             cmd.add_argument("--axis", choices=("auto", "horizontal", "vertical"),
                              help="axis of finger travel (auto prefers the longer visible dimension)")
         if action in ("swipe", "pinch", "record"):
-            cmd.add_argument("--duration", type=float, metavar="SECONDS",
+            cmd.add_argument("--duration", type=duration_seconds, metavar="SECONDS",
                              help="drag time in seconds (default: 0.3, maximum: 12)")
     args = parser.parse_args()
     if args.action == "record":
-        args.direction = args.swipe or args.pinch
-        if args.direction and not (args.selector and args.selector.strip()):
-            parser.error("--swipe and --pinch require --selector CSS")
-        if not args.direction and (args.selector is not None or args.duration is not None):
-            parser.error("--selector and --duration require --swipe or --pinch")
-        if not args.pinch and (args.factor is not None or args.axis is not None):
-            parser.error("--factor and --axis require --pinch")
-        if args.tap is not None and not args.tap.strip():
-            parser.error("--tap requires a nonempty CSS selector")
-    if args.action == "pinch" or (args.action == "record" and args.pinch):
+        finish_record_step(parser, args, required=bool(args.steps))
+    if args.action == "pinch":
         args.factor = 2 if args.factor is None else args.factor
         args.axis = args.axis or "auto"
-        if not math.isfinite(args.factor) or args.factor <= 1:
-            parser.error("--factor must be finite and greater than 1")
         if args.selector is not None and not args.selector.strip():
             parser.error("--selector requires a nonempty CSS selector")
     if args.action == "swipe":
@@ -140,10 +184,8 @@ def arguments():
             parser.error("swipe requires a direction or --points X1 Y1 X2 Y2")
         if args.points and (not all(0 <= n <= 1 for n in args.points) or args.points[:2] == args.points[2:]):
             parser.error("--points requires distinct start and end points with coordinates in [0, 1]")
-    if args.action in ("swipe", "pinch", "record"):
+    if args.action in ("swipe", "pinch"):
         args.duration = .3 if args.duration is None else args.duration
-        if not 0 < args.duration <= 12:
-            parser.error("--duration must be greater than zero and at most 12 seconds")
     if args.action == "tap":
         if args.selector is not None:
             if not args.selector.strip() or args.x is not None or args.y is not None:
@@ -454,7 +496,9 @@ async def run(args):
 if __name__ == "__main__":
     try:
         options = arguments()
-        print(json.dumps(asyncio.run(asyncio.wait_for(run(options), timeout=80)), ensure_ascii=True))
+        # Allow calibration and native finger travel for each additional recorded gesture.
+        extra = sum(10 + step.duration for step in getattr(options, "steps", ())[1:])
+        print(json.dumps(asyncio.run(asyncio.wait_for(run(options), timeout=80 + extra)), ensure_ascii=True))
     except TapError as error:
         print(json.dumps(error.details, ensure_ascii=True), file=sys.stderr)
         sys.exit(1)

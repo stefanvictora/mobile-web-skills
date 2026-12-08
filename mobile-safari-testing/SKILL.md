@@ -104,6 +104,16 @@ uv run --python 3.14 --script $cli record $url --pinch out --selector '#map' --f
 
 `--duration` controls finger travel. `--seconds` controls how long recording continues after the gesture (0.25–12 seconds). Pinches also accept `--axis`. Two small calibration markers can appear in the video before input starts. In `timeline.json`, use `gesture.startSeconds` and `gesture.endSeconds` to locate the input, `gesture.receipt.hitTarget` to confirm the target, and `samples` to check the effect. A pinch receipt includes both contacts.
 
+### Combine gestures in one recording
+
+Use `--then` when the next gesture depends on the state produced by the previous one. For example, swipe a carousel, then pinch the image on its active slide. Choose the active-slide selector used by the app.
+
+```powershell
+uv run --python 3.14 --script $cli record $url --swipe left --selector '#carousel' --then --pinch out --selector '#carousel [aria-current="true"] img' --factor 1.8 --watch '#carousel [aria-current="true"] img' --out artifacts/gallery-zoom
+```
+
+Each step takes its own gesture options. `--out` and `--watch` apply to the whole clip. `--seconds` sets the tail after the last gesture. The recorder resolves each selector when its step starts and briefly waits for a following target to appear or settle. Keep the same test URL visible throughout. Read `timeline.json` → `gestures` in order for each target, touch receipt and time range. On failure, `step` is one-based, `completedSteps` counts confirmed gestures, and `dispatched` refers to the reported step. Inspect the page before retrying.
+
 ## Review a recording
 
 Use `review` offline on an existing MOV or MP4, including a `video.mp4` from `record`. Narrow the frame sheet to the transition with `--start` and `--seconds`. This example covers 1.2–1.8 seconds and writes to a new directory.

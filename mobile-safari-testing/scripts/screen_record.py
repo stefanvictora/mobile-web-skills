@@ -115,8 +115,8 @@ async def record(args, udid, ios, measure, evaluate_phase):
     capture = VideoCapture()
     samples = []
     started_at = ended_at = None
-    gesture = None
-    kind = next((name for name in ("tap", "swipe", "pinch") if getattr(args, name)), None)
+    gestures = []
+    current_step = 0
 
     def mark_dispatch():
         nonlocal started_at
@@ -140,15 +140,29 @@ async def record(args, udid, ios, measure, evaluate_phase):
             await asyncio.sleep(.075)
 
     async def scenario(rsd):
-        nonlocal gesture
+        nonlocal current_step, started_at, ended_at
         await asyncio.wait_for(capture.ready.wait(), 10)
-        if kind:
+        if args.steps:
             await asyncio.sleep(.25)
-            gesture = await selector_gesture(
-                udid, args.url, args.tap or args.selector, evaluate_phase,
-                direction=args.direction, duration=args.duration, factor=args.factor, axis=args.axis,
-                measure=measure, rsd=rsd, on_dispatch=mark_dispatch, on_complete=mark_complete,
-            )
+            for current_step, step in enumerate(args.steps, 1):
+                started_at = ended_at = None
+                deadline = clock() + 3
+                while True:
+                    try:
+                        result = await selector_gesture(
+                            udid, args.url, step.selector, evaluate_phase,
+                            direction=step.direction, duration=step.duration, factor=step.factor, axis=step.axis,
+                            measure=measure, rsd=rsd, on_dispatch=mark_dispatch, on_complete=mark_complete,
+                        )
+                        break
+                    except TapError as exc:
+                        details = exc.details
+                        pending = details["error"] in ("target_moved", "target_unavailable", "target_obscured") or (
+                            details["error"] == "selector_count" and details.get("count") == 0)
+                        if current_step == 1 or details["dispatched"] is not False or not pending or clock() >= deadline:
+                            raise
+                        await asyncio.sleep(.15)
+                gestures.append({**result, "type": step.kind, "startSeconds": started_at, "endSeconds": ended_at})
         else:
             print(f"Recording is ready. Perform the gesture now ({args.seconds:g} seconds).",
                   file=sys.stderr, flush=True)
@@ -183,18 +197,27 @@ async def record(args, udid, ios, measure, evaluate_phase):
                     if final["displayId"] != display["displayId"] or display_rotation(final) != rotation:
                         raise ValueError("The display rotated or switched during recording.")
             await asyncio.to_thread(write_mp4, work / "video.mp4", capture, rotation, end)
-            window = (started_at, ended_at) if gesture else None
-            summary = await asyncio.to_thread(review_video, work / "video.mp4", work, gesture_window=window)
+            windows = [(g["startSeconds"], g["endSeconds"]) for g in gestures]
+            summary = await asyncio.to_thread(review_video, work / "video.mp4", work, gesture_windows=windows)
+            single = gestures[0] if len(gestures) == 1 else None
+            tap = single if single and single["type"] == "tap" else None
             return publish_report(work, dest, {"video": str(dest / "video.mp4"), "url": args.url,
                 "ios": ios, "summary": summary, "samples": samples,
-                "gesture": {**gesture, "type": kind, "startSeconds": started_at, "endSeconds": ended_at} if gesture else None,
-                "tapSeconds": started_at if kind == "tap" else None, "tap": gesture if kind == "tap" else None,
+                "gestures": gestures, "gesture": single,
+                "tapSeconds": tap["startSeconds"] if tap else None,
+                "tap": {k: v for k, v in tap.items() if k not in ("type", "startSeconds", "endSeconds")} if tap else None,
                 "timeReference": "Video PTS from device. Samples and gesture times use host time since first received frame."})
-        except TapError:
+        except TapError as exc:
+            if len(args.steps) > 1:
+                exc.details.update(step=current_step, completedSteps=len(gestures))
             raise
         except (Exception, asyncio.CancelledError) as exc:
+            if len(args.steps) > 1 and current_step:
+                raise TapError("sequence_recording_failed", str(exc) or "Recording interrupted.",
+                               dispatched=False if started_at is None else (True if ended_at is not None else None),
+                               step=current_step, completedSteps=len(gestures)) from exc
             if started_at is not None:
-                raise TapError(f"recording_failed_after_{kind}", str(exc) or "Recording timed out.",
+                raise TapError(f"recording_failed_after_{args.steps[0].kind}", str(exc) or "Recording timed out.",
                                dispatched=True if ended_at is not None else None) from exc
             if isinstance(exc, TimeoutError):
                 raise ValueError("No complete video keyframe arrived from the iPhone in time.") from exc
