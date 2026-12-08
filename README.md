@@ -14,7 +14,7 @@ uv run --python 3.14 --script $cli --help
 
 To use the skill across projects, copy the entire `mobile-safari-testing` folder into your personal Codex skills directory and invoke it with `$mobile-safari-testing`. For device setup and examples covering the keyboard, native taps, and screenshots, see the [skill guide](mobile-safari-testing/SKILL.md).
 
-To inspect an animation, use `record` to capture a short device video, a sheet of timestamped frames, and viewport measurements. Use `review` to inspect an existing iPhone recording offline. See [Record a keyboard transition](mobile-safari-testing/SKILL.md#record-a-keyboard-transition) and [Review a recording](mobile-safari-testing/SKILL.md#review-a-recording).
+To inspect an animation, use `record` to capture a short device video, a sheet of timestamped frames, and viewport measurements. See [Record a keyboard transition](mobile-safari-testing/SKILL.md#record-a-keyboard-transition), [Record a swipe or pinch](mobile-safari-testing/SKILL.md#record-a-swipe-or-pinch), and [Review a recording](mobile-safari-testing/SKILL.md#review-a-recording).
 
 ## Tests
 
@@ -25,4 +25,5 @@ uv run --python 3.14 --with pymobiledevice3==11.72.0 --with av==19.0.2 python -m
 uv run --python 3.14 --with pymobiledevice3==11.72.0 python tests/device_selector_tap.py
 uv run --python 3.14 --with pymobiledevice3==11.72.0 python tests/device_swipe.py
 uv run --python 3.14 --with pymobiledevice3==11.72.0 python tests/device_pinch.py
+uv run --python 3.14 --with pymobiledevice3==11.72.0 --with av==19.0.2 python tests/device_record_gestures.py
 ```

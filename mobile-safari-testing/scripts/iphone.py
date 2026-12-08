@@ -84,8 +84,11 @@ def arguments():
             cmd.add_argument("--watch", action="append", default=[], metavar="CSS")
         if action == "record":
             cmd.add_argument("--out", type=Path, required=True, metavar="NEW_DIR")
-            cmd.add_argument("--tap", metavar="CSS", help="native tap after the video stream is ready")
-            cmd.add_argument("--seconds", type=float, default=3, help="seconds after the tap, or total if manual (0.25 to 12)")
+            gestures = cmd.add_mutually_exclusive_group()
+            gestures.add_argument("--tap", metavar="CSS", help="tap this selector while recording")
+            gestures.add_argument("--swipe", choices=SWIPE_PATHS, help="swipe on --selector while recording")
+            gestures.add_argument("--pinch", choices=("in", "out"), help="pinch on --selector while recording")
+            cmd.add_argument("--seconds", type=float, default=3, help="seconds after the gesture, or total if manual (0.25 to 12)")
         if action == "keyboard":
             cmd.add_argument("--field", required=True, metavar="CSS")
         if action in ("keyboard", "screenshot"):
@@ -93,7 +96,7 @@ def arguments():
                              help="save the full PNG and a smaller FILE.preview.jpg alongside it")
             cmd.add_argument("--image", choices=("device", "page"), default="device",
                              help="device includes system UI; page crops WebKit content to the visual viewport")
-        if action in ("tap", "swipe", "pinch"):
+        if action in ("tap", "swipe", "pinch", "record"):
             cmd.add_argument("--selector", metavar="CSS", help="unique CSS selector in the visible document")
         if action == "tap":
             cmd.add_argument("x", nargs="?", type=float, help="0..1 in the panel's native orientation")
@@ -105,14 +108,27 @@ def arguments():
                              help="custom start and end, fractions of the whole screen from top left")
         if action == "pinch":
             cmd.add_argument("direction", choices=("in", "out"), help="in brings fingers together, out spreads them")
-            cmd.add_argument("--factor", type=float, default=2, help="ratio of wide to narrow finger spacing (default: 2)")
-            cmd.add_argument("--axis", choices=("auto", "horizontal", "vertical"), default="auto",
+        if action in ("pinch", "record"):
+            cmd.add_argument("--factor", type=float, help="ratio of wide to narrow pinch spacing (default: 2)")
+            cmd.add_argument("--axis", choices=("auto", "horizontal", "vertical"),
                              help="axis of finger travel (auto prefers the longer visible dimension)")
-        if action in ("swipe", "pinch"):
-            cmd.add_argument("--duration", type=float, default=.3, metavar="SECONDS",
+        if action in ("swipe", "pinch", "record"):
+            cmd.add_argument("--duration", type=float, metavar="SECONDS",
                              help="drag time in seconds (default: 0.3, maximum: 12)")
     args = parser.parse_args()
-    if args.action == "pinch":
+    if args.action == "record":
+        args.direction = args.swipe or args.pinch
+        if args.direction and not (args.selector and args.selector.strip()):
+            parser.error("--swipe and --pinch require --selector CSS")
+        if not args.direction and (args.selector is not None or args.duration is not None):
+            parser.error("--selector and --duration require --swipe or --pinch")
+        if not args.pinch and (args.factor is not None or args.axis is not None):
+            parser.error("--factor and --axis require --pinch")
+        if args.tap is not None and not args.tap.strip():
+            parser.error("--tap requires a nonempty CSS selector")
+    if args.action == "pinch" or (args.action == "record" and args.pinch):
+        args.factor = 2 if args.factor is None else args.factor
+        args.axis = args.axis or "auto"
         if not math.isfinite(args.factor) or args.factor <= 1:
             parser.error("--factor must be finite and greater than 1")
         if args.selector is not None and not args.selector.strip():
@@ -124,8 +140,10 @@ def arguments():
             parser.error("swipe requires a direction or --points X1 Y1 X2 Y2")
         if args.points and (not all(0 <= n <= 1 for n in args.points) or args.points[:2] == args.points[2:]):
             parser.error("--points requires distinct start and end points with coordinates in [0, 1]")
-    if args.action in ("swipe", "pinch") and not 0 < args.duration <= 12:
-        parser.error("--duration must be greater than zero and at most 12 seconds")
+    if args.action in ("swipe", "pinch", "record"):
+        args.duration = .3 if args.duration is None else args.duration
+        if not 0 < args.duration <= 12:
+            parser.error("--duration must be greater than zero and at most 12 seconds")
     if args.action == "tap":
         if args.selector is not None:
             if not args.selector.strip() or args.x is not None or args.y is not None:

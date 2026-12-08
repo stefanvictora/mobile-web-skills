@@ -89,9 +89,20 @@ uv run --python 3.14 --script $cli open $url
 uv run --python 3.14 --script $cli record $url --tap '#composer' --watch '.composer-bar' --seconds 2 --out artifacts/keyboard-open
 ```
 
-`record` waits for the first complete keyframe before the native tap. To capture dismissal, start with the keyboard open and tap the app's dismiss control. For a manual gesture, omit `--tap` and act when the CLI reports it is recording. The silent video covers the entire display. Choose 0.25–12 seconds. An automated tap also includes a lead-in.
+`record` waits for the first complete keyframe before sending input. To capture dismissal, start with the keyboard open and tap the app's dismiss control. For a manual recording, omit the gesture flags and act when the CLI reports it is ready. The silent video covers the entire display.
 
-**Open `frames.jpg` first.** Each label gives the frame's video timestamp. For an automated tap, the sheet selects up to twelve frames based on visible changes around the tap. Compare the movement of the watched element and the keyboard. In `timeline.json`, the PC timestamps the tap when it sends it and the viewport and element measurements when it receives them. Alignment with the video is approximate. Inspect `video.mp4` before attributing a gap between frames to an animation hitch. For a before/after comparison, record the same action with the same selectors.
+**Open `frames.jpg` first.** Each label gives the frame's video timestamp. For an automated gesture, the sheet selects up to twelve frames based on visible changes during and around the gesture. In `timeline.json`, the PC timestamps input and viewport measurements. Alignment with the video is approximate. Inspect `video.mp4` before attributing a gap between frames to an animation hitch.
+
+## Record a swipe or pinch
+
+Choose one gesture and a unique CSS selector. Use `--watch` on a moving slide or a scaling map feature to measure the effect visible in the video.
+
+```powershell
+uv run --python 3.14 --script $cli record $url --swipe left --selector '#carousel' --watch '#carousel .slide:first-child' --out artifacts/carousel-left
+uv run --python 3.14 --script $cli record $url --pinch out --selector '#map' --factor 1.8 --duration 0.8 --seconds 2 --watch '#tile' --out artifacts/map-zoom
+```
+
+`--duration` controls finger travel. `--seconds` controls how long recording continues after the gesture (0.25–12 seconds). Pinches also accept `--axis`. Two small calibration markers can appear in the video before input starts. In `timeline.json`, use `gesture.startSeconds` and `gesture.endSeconds` to locate the input, `gesture.receipt.hitTarget` to confirm the target, and `samples` to check the effect. A pinch receipt includes both contacts.
 
 ## Review a recording
 

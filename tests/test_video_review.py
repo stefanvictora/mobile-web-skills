@@ -1,14 +1,18 @@
+import contextlib
+import io
 import re
 import struct
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import av
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mobile-safari-testing" / "scripts"))
+from iphone import arguments
 from screen_record import CLOCK, VideoCapture, write_mp4
 from video_review import inspect_clip, review_file, transition_frames
 
@@ -38,6 +42,27 @@ def video_packets():
 
 
 class VideoTests(unittest.TestCase):
+    def test_record_accepts_one_gesture_and_its_options(self):
+        base = ["iphone.py", "record", "https://example.test/", "--out", "clip"]
+        for flags in ([], ["--tap", "#field"], ["--swipe", "left", "--selector", "#list"],
+                      ["--pinch", "in", "--selector", "#map", "--axis", "vertical", "--factor", "1.5"]):
+            with self.subTest(flags=flags), patch.object(sys, "argv", base + flags):
+                args = arguments()
+                self.assertEqual(args.duration, .3)
+                self.assertEqual(args.direction, args.swipe or args.pinch)
+        for flags in (["--swipe", "up"], ["--selector", "#map"], ["--tap", "#a", "--swipe", "left"],
+                      ["--pinch", "in", "--selector", " "], ["--pinch", "out", "--selector", "#m", "--factor", "1"],
+                      ["--swipe", "up", "--selector", "#a", "--axis", "vertical"], ["--duration", ".5"]):
+            with self.subTest(flags=flags), patch.object(sys, "argv", base + flags):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                    arguments()
+                self.assertEqual(error.exception.code, 2)
+
+    def test_frame_sheet_includes_motion_near_end_of_long_gesture(self):
+        times = [0, .2, .5, 1, 2.5, 3.2, 4]
+        changes = [0, 0, 12, 0, 50, 20, 0]
+        self.assertIn(4, transition_frames(times, changes, .2, 3.2))
+
     def test_device_packets_to_variable_rate_mp4_and_rotated_sheet(self):
         capture = VideoCapture()
         for pkt in video_packets():

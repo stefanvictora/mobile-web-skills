@@ -94,7 +94,7 @@ def pinch_paths(first, last, direction, factor):
 
 
 async def selector_gesture(udid, url, selector, evaluate_phase, *, direction=None, duration=.3, factor=None, axis=None,
-                           measure=None, rsd=None, on_dispatch=None):
+                           measure=None, rsd=None, on_dispatch=None, on_complete=None):
     from pymobiledevice3.remote.core_device.device_info import DeviceInfoService, select_display
     from pymobiledevice3.remote.core_device.hid_service import IndigoHIDService
     from pymobiledevice3.remote.core_device.screen_capture_service import ScreenCaptureService
@@ -145,6 +145,8 @@ async def selector_gesture(udid, url, selector, evaluate_phase, *, direction=Non
                 else:
                     await hid.tap(*point)
                 dispatched = True
+                if on_complete is not None:
+                    on_complete()
                 for _ in range(10):
                     receipt = await phase("receipt")
                     if receipt:

@@ -51,9 +51,9 @@ def inspect_clip(source, score_motion):
     return [t - times[0] for t in times], times[-1] - times[0] + (duration or 0), changes
 
 
-def transition_frames(times, changes, at):
+def transition_frames(times, changes, at, ended_at=None):
     first = max(0, bisect.bisect_right(times, max(0, at - .1)) - 1)
-    last = max(first, bisect.bisect_right(times, at + 1.5) - 1)
+    last = max(first, bisect.bisect_right(times, (at if ended_at is None else ended_at) + 1.5) - 1)
     total = sum(changes[first + 1:last + 1])
     if not total:
         return []
@@ -68,12 +68,14 @@ def transition_frames(times, changes, at):
     return sorted(selected)
 
 
-def review_video(source, directory, *, start=0, seconds=None, tap_time=None):
-    times, duration, changes = inspect_clip(source, score_motion=tap_time is not None)
+def review_video(source, directory, *, start=0, seconds=None, tap_time=None, gesture_window=None):
+    if gesture_window is None and tap_time is not None:
+        gesture_window = (tap_time, tap_time)
+    times, duration, changes = inspect_clip(source, score_motion=gesture_window is not None)
     if start >= duration and start > 0:
         raise ValueError("The selected time window starts beyond the end of the video.")
     end = duration if seconds is None else min(duration, start + seconds)
-    selected = transition_frames(times, changes, tap_time) if tap_time is not None else []
+    selected = transition_frames(times, changes, *gesture_window) if gesture_window else []
     if not selected:
         points = [start + (end - start) * i / 11 for i in range(12)]
         # A variable-rate stream can hold the same image across several requested times.
