@@ -1,10 +1,10 @@
-# iPhone-Webapp-Tests mit Codex
+# Test web apps on iPhone and iPad with Codex
 
-Der Skill `iphone-webapp` testet eine Webapp in Safari auf einem per USB verbundenen iPhone oder iPad. Ein Agent kann eine Seite öffnen, ein Feld per CSS-Selektor nativ antippen und bei sichtbarer Tastatur den Viewport messen und einen Geräte-Screenshot aufnehmen.
+The `iphone-webapp` skill lets a Codex agent test a web app in Safari on a USB-connected iPhone or iPad. The agent can open a page, tap a field using a CSS selector, measure the visual viewport with the keyboard open, and capture a screenshot of the whole display.
 
-## Aus dem Checkout starten
+## Run from the repository
 
-Mit `uv` in PowerShell die Geräteverbindung prüfen und die verfügbaren Befehle anzeigen:
+From the repository root, use `uv` in PowerShell to check the device connection and list the available commands.
 
 ```powershell
 $cli = './iphone-webapp/scripts/iphone.py'
@@ -12,13 +12,13 @@ uv run --python 3.14 --script $cli doctor
 uv run --python 3.14 --script $cli --help
 ```
 
-Für den projektübergreifenden Einsatz gehört der vollständige Ordner `iphone-webapp` in das persönliche Codex-Skill-Verzeichnis. Die Geräteeinrichtung und Beispiele für Tastatur, native Taps und Screenshots stehen im [Skill](iphone-webapp/SKILL.md).
+To use the skill across projects, copy the entire `iphone-webapp` folder into your personal Codex skills directory. For device setup and examples covering the keyboard, native taps, and screenshots, see the [skill guide](iphone-webapp/SKILL.md).
 
-Für Animationen liefert `record` einen kurzen Geräteclip, eine Bildreihe mit Zeitangaben und Viewport-Messungen. Mit `review` lässt sich auch eine vorhandene iPhone-Aufnahme offline auswerten. Beispiele stehen unter [Bewegungen beim Öffnen und Schließen der Tastatur](iphone-webapp/SKILL.md#bewegungen-beim-öffnen-und-schließen-der-tastatur).
+To inspect an animation, use `record` to capture a short device video, a sheet of timestamped frames, and viewport measurements. Use `review` to inspect an existing iPhone recording offline. See [Record a keyboard transition](iphone-webapp/SKILL.md#record-a-keyboard-transition) and [Review a recording](iphone-webapp/SKILL.md#review-a-recording).
 
 ## Tests
 
-Die Koordinatenumrechnung und die Videoverarbeitung lassen sich ohne Gerät prüfen. Der zweite Befehl testet freie, vollständig verdeckte und teilweise verdeckte Felder in einem separaten Safari-Tab auf einem angeschlossenen Gerät.
+The first command tests coordinate mapping, screenshot previews, and video processing offline. The second uses a separate Safari tab on a connected device to test taps on unobstructed, fully covered, and partially covered fields.
 
 ```powershell
 uv run --python 3.14 --with pymobiledevice3==11.72.0 --with av==19.0.2 python -m unittest discover -s tests

@@ -1,39 +1,40 @@
 ---
 name: iphone-webapp
-description: Teste mobile Webapps in Safari auf einem per USB verbundenen iPhone oder iPad. Tippe auf Felder und prüfe Viewport, Tastatur und Layout mit Geräte-Screenshots. Analysiere Animationen mit kurzen Bildschirmaufnahmen oder vorhandenen iPhone-Videos.
+description: Test mobile web apps in Safari on a USB-connected iPhone or iPad. Check keyboard layout, visual viewport changes and native touch targets with device screenshots. Analyze animations from short screen recordings or existing iPhone videos.
 ---
 
-# Mobile UI auf dem iPhone prüfen
+# Test a web app in iOS Safari
 
-Führe das Python-CLI aus diesem Skill im Arbeitsverzeichnis des **zu testenden Projekts** aus. Es verbindet sich für jeden Befehl direkt mit dem Gerät. Auf diesem Windows-PC ist `uv` vorhanden. Ermittle `$cli` relativ zum geladenen `SKILL.md`. Bei der persönlichen Standardinstallation gilt:
+Run the CLI from the **project under test** so artifacts land in that project. Resolve `scripts/iphone.py` relative to this skill. The personal installation on Windows uses this path.
 
 ```powershell
 $cli = Join-Path $env:USERPROFILE '.codex/skills/iphone-webapp/scripts/iphone.py'
-uv run --python 3.14 --script $cli doctor
 ```
 
-Wähle die URL der konkreten Seite im Projekt. Für einen lokalen Devserver müssen iPhone und Rechner einander erreichen können, etwa über dieselbe WLAN-Verbindung und eine LAN-Adresse, auf der der Server lauscht. `localhost` in Safari gehört zum iPhone. Auch eine bestehende Staging-URL funktioniert.
+For a live test, run `uv run --python 3.14 --script $cli doctor` and set `$url` to the page you want to test. Use a staging URL or a dev server listening on an address the phone can reach. In Safari, `localhost` points to the phone. For an existing video, go straight to [Review a recording](#review-a-recording).
 
-## Screenshots ansehen
+## Read screenshots
 
-Öffne bei `screenshot` und `keyboard --out` zuerst **`screenshot.preview.path`** aus der JSON-Ausgabe. Diese JPEG-Vorschau reicht für die meisten Fragen zu Layout, Tastatur und Überdeckung. Öffne das PNG unter `screenshot.path` nur, wenn du mehr Detail brauchst, etwa für kleine Schrift, feine Linien oder einen pixelgenauen Vergleich. Aus `--out artifacts/test.png` entstehen `test.png` und `test.preview.jpg` im selben Ordner. Das gilt auch für `--image page`.
+For `screenshot` and `keyboard --out`, **open `screenshot.preview.path` first**. Use the JPEG to inspect layout, keyboard visibility and overlap. Open the full PNG at `screenshot.path` only when you need more detail, such as small text, fine lines or a pixel-level comparison. With `--out artifacts/test.png`, the preview is `artifacts/test.preview.jpg`. Reusing the output path replaces both files.
 
-## Tastatur und Layout
+The default device image includes the native keyboard and Safari controls. To capture just the visible web content, use `--image page`. The output identifies the image type in `screenshot.kind`. Both types include a preview.
 
-Ersetze URL und Selektoren im Beispiel. Verwende ein eindeutiges Texteingabefeld. `--watch` kann mehrfach vorkommen, etwa für den fixierten Footer und seinen Absende-Button.
+## Check keyboard layout
+
+Choose a unique, editable field. Use `--watch` for elements that might move or become covered, such as a fixed footer or submit button. Repeat the flag to watch several elements.
 
 ```powershell
 $url = 'https://staging.example.org/checkout'
 uv run --python 3.14 --script $cli keyboard $url --field '#email' --watch 'button[type=submit]' --out artifacts/iphone-before.png
 ```
 
-`keyboard` öffnet oder verwendet den sichtbaren Safari-Tab, verlässt ein bereits fokussiertes Feld für die Ausgangsmessung und fokussiert das Testfeld über WebKit mit emulierter Benutzergeste. Die JSON-Ausgabe enthält `before`, `viewport` und `visualHeightDelta` in CSS-Pixeln. Prüfe `focused` und die Elementrechtecke und gleiche die Messung mit der Vorschau ab. Auf einem iPad kann eine schwebende Tastatur ein Feld bei unveränderter Viewport-Höhe verdecken.
+`keyboard` opens or reuses the visible test tab. It blurs the current field for the baseline, then focuses the selected field through WebKit with an emulated user gesture. Compare `before` and `viewport`. Check the field's `focused` flag, the watched rectangles and `visualHeightDelta` (after minus before, in CSS pixels). Check the preview for overlap. An iPad floating keyboard can cover a field while the visual viewport height stays constant.
 
-Nach einer UI-Änderung den sichtbaren Tab mit `reload $url` neu laden und denselben Test mit einem anderen Ausgabepfad wiederholen. Vergleiche Feld, Button und den sichtbaren Platz, bevor du den Fix als verifiziert meldest. Ein neuer Lauf mit demselben PNG-Pfad ersetzt beide Bilder.
+After a UI change, reload the visible tab with `reload $url` and repeat with the same selectors and a fresh output path. Compare the field, button and available space before reporting the fix.
 
-## Echte Touch-Eingaben und einzelne Messungen
+## Test a native tap
 
-Für Touch-Handler, überlagerte Trefferflächen und einen Tastaturtest mit echter Eingabe verwende `tap --selector`. Wähle einen eindeutigen CSS-Selektor im Hauptdokument des sichtbaren Safari-Tabs. Miss den Viewport vor und nach dem Tap, wenn du den Einfluss der Tastatur prüfen willst.
+Use `tap --selector` to exercise touch handlers, check an obstructed target or open the keyboard with a native touch. Choose a CSS selector that matches exactly one element in the visible tab's main document.
 
 ```powershell
 uv run --python 3.14 --script $cli open $url
@@ -43,36 +44,37 @@ uv run --python 3.14 --script $cli viewport $url --watch '#email'
 uv run --python 3.14 --script $cli screenshot $url --out artifacts/iphone-tapped.png
 ```
 
-Das CLI prüft mehrere Punkte auf der sichtbaren Elementfläche. Eine kurz eingeblendete Markierung im Gerätebild liefert die Panelkoordinaten. Ein erfolgreicher Aufruf bestätigt mit `receipt.hitTarget: true`, dass Safari am Element oder einem seiner Kinder ein vertrauenswürdiges Touch-`pointerdown` empfangen hat.
+The CLI samples points on the visible target and briefly displays a marker to map a hittable point to the device panel. A successful `receipt.hitTarget` confirms that the element or a descendant received a trusted touch `pointerdown`.
 
-Bei `target_obscured` nennt `blocker` das Element am ersten geprüften Punkt. `dispatched: false` bedeutet, dass der Agent das Layout untersuchen kann, bevor er erneut tippt. Bei einem Fehler mit `dispatched: true` oder `null` kann die Aktion bereits erfolgt sein, etwa wenn der Tap eine Navigation ausgelöst hat. Prüfe den Zustand vor einem weiteren Tap.
+- **`target_obscured`** — `blocker` identifies the element at the first sampled point. With `dispatched: false`, inspect what covers the target before retrying.
+- **`calibration_failed` with `markers: 0`** — inspect a device screenshot. Safari's tab overview or a native text menu can cover the page while WebKit reports it as visible. Bring the test page forward, dismiss any covering menu and measure the baseline again. Also reset the baseline if someone taps the device during the test.
+- **An error with `dispatched: true` or `null`** — check the page state before another tap. The action may already have taken effect, especially if it triggered navigation.
 
-Bei `calibration_failed` mit `markers: 0` prüfe das vollständige Gerätebild. WebKit kann den Tab als sichtbar melden, während auf dem Display die Safari-Tabübersicht geöffnet ist oder ein natives Textmenü den Zielpunkt überlagert. Bringe die Testseite in den Vordergrund, schließe ein überlagerndes Menü und miss den Ausgangszustand erneut. Wenn während der Messung jemand am Gerät tippt, wiederhole den Ablauf ab diesem Zustand.
+For a point inside a canvas or another target without its own DOM element, use `tap $url $x $y`. Derive the coordinates from a current device screenshot as fractions of the panel in its native orientation, accounting for rotation.
 
-Für eine Stelle ohne eigenes DOM-Element, etwa in einem Canvas, bleibt `tap $url $x $y` verfügbar. Bestimme die Koordinaten aus einem aktuellen Geräte-Screenshot als Anteile des Panels in nativer Ausrichtung und berücksichtige dabei die Rotation.
+## Record a keyboard transition
 
-## Bewegungen beim Öffnen und Schließen der Tastatur
-
-Für einen bewegten Ablauf auf iOS 27+ öffne den Testtab und nimm den konkreten Auslöser auf. Wähle als Ausgabe einen neuen Ordner pro Lauf. Im Beispiel ist `#composer` das Eingabefeld und `.composer-bar` die Leiste, deren Position dich interessiert.
+On iOS 27+, open the test tab and record the action that triggers the transition. Use a new output directory for each run. Here `#composer` opens the keyboard and `.composer-bar` is the element whose position matters.
 
 ```powershell
 uv run --python 3.14 --script $cli open $url
 uv run --python 3.14 --script $cli record $url --tap '#composer' --watch '.composer-bar' --seconds 2 --out artifacts/keyboard-open
 ```
 
-`record` wartet auf das erste vollständige Schlüsselbild, bevor es den nativen Tap ausführt. Für das Schließen starte mit offener Tastatur und wähle den Schließen-Button der Webapp als Tap-Ziel. Ohne `--tap` kannst du den Ablauf während der Aufnahme am Gerät selbst auslösen. Die Dauer beträgt 0,25 bis 12 Sekunden, beim automatisierten Tap zuzüglich Vorlauf. Die Aufnahme erfasst das ganze Display ohne Ton.
+`record` waits for the first complete keyframe before the native tap. To capture dismissal, start with the keyboard open and tap the app's dismiss control. For a manual gesture, omit `--tap` and act when the CLI reports it is recording. The silent video covers the entire display. Choose 0.25–12 seconds. An automated tap also includes a lead-in.
 
-Öffne zuerst `frames.jpg`. Die Zeit unter jedem Bild gehört zum tatsächlichen Videoframe. Bei automatischem Tap wählt das CLI bis zu zwölf Bilder anhand der sichtbaren Veränderung rund um den Tap. In `timeline.json` findest du den Tap-Zeitpunkt, den sichtbaren Viewport und die Rechtecke der beobachteten Elemente. Diese Messungen sind über die Empfangszeit am PC angenähert. Ein großer Bildabstand allein belegt keinen Ruckler in der Webapp. Prüfe im `video.mp4`, welches Element sich vor oder nach der Tastatur bewegt. Ein Vorher/Nachher-Vergleich gelingt mit derselben Aktion und denselben Selektoren.
+**Open `frames.jpg` first.** Each label gives the frame's video timestamp. For an automated tap, the sheet selects up to twelve frames based on visible changes around the tap. Compare the movement of the watched element and the keyboard. In `timeline.json`, the PC timestamps the tap when it sends it and the viewport and element measurements when it receives them. Alignment with the video is approximate. Inspect `video.mp4` before attributing a gap between frames to an animation hitch. For a before/after comparison, record the same action with the same selectors.
 
-Eine vorhandene MOV- oder MP4-Datei kannst du ohne angeschlossenes Gerät auswerten. Das gilt auch für das erzeugte `video.mp4`. Mit `--start` und `--seconds` konzentrierst du die Bildreihe auf einen kurzen Ausschnitt, hier von 1,2 bis 1,8 Sekunden.
+## Review a recording
+
+Use `review` offline on an existing MOV or MP4, including a `video.mp4` from `record`. Narrow the frame sheet to the transition with `--start` and `--seconds`. This example covers 1.2–1.8 seconds and writes to a new directory.
 
 ```powershell
-uv run --python 3.14 --script $cli review ./aufnahme.mov --start 1.2 --seconds 0.6 --out artifacts/keyboard-detail
+uv run --python 3.14 --script $cli review ./recording.mov --start 1.2 --seconds 0.6 --out artifacts/keyboard-detail
 ```
 
-## Wenn das Gerät fehlt oder ein Bild ausbleibt
+## Troubleshoot device access
 
-- USB verbinden, Gerät entsperren, dem PC vertrauen und unter *Einstellungen → Apps → Safari → Erweitert* den **Web-Inspector** aktivieren. Wenn mehrere Geräte verbunden sind, wähle mit `--udid ID` vor dem Unterbefehl. Die IDs liefert `uvx --from pymobiledevice3==11.72.0 pymobiledevice3 usbmux list`.
-- Für einen neuen Tab braucht Safari eine gewöhnliche geladene Webseite als Ausgangspunkt. `open` lässt sie bestehen. Messungen verwenden die sichtbare, exakte URL einschließlich Pfad, Query und Fragment. Bei Weiterleitungen verwende die endgültige URL.
-- Vollständige Gerätebilder und native Taps benötigen den Entwicklermodus und ein eingehängtes Entwickler-Image. Für die Ersteinrichtung bzw. nach einem Neustart steht `uvx --from pymobiledevice3==11.72.0 pymobiledevice3 mounter auto-mount` zur Verfügung. Am iPhone wird die Aktivierung des Entwicklermodus nach einem Neustart bestätigt.
-- Für eine Messung mit einem **reinen Webseitenbild** nutze `--image page --out DATEI.png`. Es zeigt den Webinhalt im sichtbaren Viewport. Der Bildtyp steht im JSON unter `screenshot.kind`. Der reguläre Bildtyp `device` erfasst auch die native Tastatur und Safari-Leisten.
+- **USB and Web Inspector.** Unlock the device, trust the PC and enable **Settings → Apps → Safari → Advanced → Web Inspector**. If several devices are connected, list them with `uvx --from pymobiledevice3==11.72.0 pymobiledevice3 usbmux list`, then pass `--udid ID` before the subcommand.
+- **Safari tab.** To open a new tab, start with an ordinary webpage loaded in Safari. `open` preserves that page. Measurements require the exact visible URL, including path, query and fragment. After a redirect, use the final URL.
+- **Developer Mode.** Full-device images and native taps require Developer Mode and a mounted developer image. Confirm Developer Mode on the device after its restart. For initial setup or after a reboot, mount the image with `uvx --from pymobiledevice3==11.72.0 pymobiledevice3 mounter auto-mount`.
