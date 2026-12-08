@@ -1,0 +1,130 @@
+"""Locate the Safari calibration marker and deliver one native touch on the paired device."""
+
+import asyncio
+import io
+import re
+import uuid
+from contextlib import suppress
+from pathlib import Path
+
+from PIL import Image, ImageChops, ImageCms
+
+
+SCRIPT = Path(__file__).with_name("selector-tap.js").read_text(encoding="utf-8")
+# The four different neighbours identify the marker's orientation in the captured raster.
+COLORS = ("#000000", "#ff8000", "#000000", "#0040ff", "#ff00ff",
+          "#00ffff", "#000000", "#ffff00", "#000000")
+CARDINALS = ((255, 128, 0), (0, 255, 255), (255, 255, 0), (0, 64, 255))
+
+
+class TapError(Exception):
+    def __init__(self, error, message, dispatched=False, **details):
+        super().__init__(message)
+        self.details = dict(error=error, message=message, dispatched=dispatched, **details)
+
+
+def locate_marker(image):
+    rgb = image.convert("RGB")
+    if profile := image.info.get("icc_profile"):
+        rgb = ImageCms.profileToProfile(rgb, ImageCms.ImageCmsProfile(io.BytesIO(profile)),
+                                        ImageCms.createProfile("sRGB"), outputMode="RGB")
+    width, height = rgb.size
+    r, g, b = rgb.split()
+    high = [255 if v >= 210 else 0 for v in range(256)]
+    low = [255 if v <= 70 else 0 for v in range(256)]
+    mask = ImageChops.darker(ImageChops.darker(r.point(high), b.point(high)), g.point(low)).tobytes()
+    candidates = set()
+    for y in range(1, height - 1, 2):
+        for run in re.finditer(b"\xff{3,}", mask[y * width:(y + 1) * width]):
+            side = run.end() - run.start()
+            x = (run.start() + run.end() - 1) // 2
+            if x < side or x + side >= width:
+                continue
+            top = bottom = y
+            while top > y - side and top > 0 and mask[(top - 1) * width + x]:
+                top -= 1
+            while bottom < y + side and bottom + 1 < height and mask[(bottom + 1) * width + x]:
+                bottom += 1
+            h = bottom - top + 1
+            cy = (top + bottom) // 2
+            if abs(h - side) > max(2, side * 0.2) or cy < h or cy + h >= height:
+                continue
+            samples = [rgb.getpixel(p) for p in ((x, cy-h), (x+side, cy), (x, cy+h), (x-side, cy))]
+            for turns in range(4):
+                if all(max(abs(a - b) for a, b in zip(samples[(i+turns) % 4], color)) <= 55
+                       for i, color in enumerate(CARDINALS)):
+                    candidates.add((x, cy, turns))
+    if len(candidates) != 1:
+        raise TapError("calibration_failed", "Expected one visible calibration marker on the device.",
+                       markers=len(candidates))
+    return candidates.pop()
+
+
+def panel_point(image, display):
+    x, y, image_turns = locate_marker(image)
+    orientation = display.get("currentOrientation")
+    rotations = {"rot0": 0, "rot90": 1, "rot180": 2, "rot270": 3}
+    if orientation not in rotations or not display.get("primary"):
+        raise TapError("unknown_display", "Cannot map this display to the main touch panel.")
+    turns = (-rotations[orientation] - image_turns) % 4
+    width, height = image.size
+    native_size = display.get("nativeSize")
+    nx, ny = (x + .5) / width, (y + .5) / height
+    for _ in range(turns):
+        nx, ny = 1 - ny, nx
+        width, height = height, width
+    if not native_size or abs(width * native_size[1] - height * native_size[0]) > max(native_size):
+        raise TapError("unknown_display", "Screenshot proportions disagree with the native display.")
+    return [nx, ny]
+
+
+async def tap_selector(udid, url, selector, evaluate_phase):
+    from pymobiledevice3.remote.core_device.device_info import DeviceInfoService, select_display
+    from pymobiledevice3.remote.core_device.hid_service import IndigoHIDService
+    from pymobiledevice3.remote.core_device.screen_capture_service import ScreenCaptureService
+    from pymobiledevice3.remote.userspace_tunnel import UserspaceRsdTunnel
+
+    key = "__iphone_tap_" + uuid.uuid4().hex
+
+    async def phase(action):
+        value = await evaluate_phase(SCRIPT, url, selector, key, action, COLORS)
+        if isinstance(value, dict) and "error" in value:
+            raise TapError(**value)
+        return value
+
+    dispatched = False
+    try:
+        prepared = await phase("prepare")
+        async with UserspaceRsdTunnel(serial=udid, remotepairing_fallback=False) as rsd:
+            async with (DeviceInfoService(rsd) as info, ScreenCaptureService(rsd) as capture,
+                        IndigoHIDService(rsd) as hid):
+                display = select_display(await info.get_display_info())
+                reply = await capture.capture_screenshot(display.get("uniqueId"))
+                with Image.open(io.BytesIO(reply["image"])) as image:
+                    point = panel_point(image, display)
+                latest = select_display(await info.get_display_info())
+                if any(display.get(k) != latest.get(k) for k in ("displayId", "currentOrientation", "nativeSize")):
+                    raise TapError("display_changed", "Display changed during calibration.")
+                await phase("arm")
+                dispatched = None  # The device may receive the command even if this await fails.
+                await hid.tap(*point)
+                dispatched = True
+                for _ in range(10):
+                    receipt = await phase("receipt")
+                    if receipt:
+                        if not receipt["hitTarget"]:
+                            raise TapError("wrong_target", "Safari observed a touch on another element.",
+                                           dispatched=True, receipt=receipt)
+                        return {"input": "native-panel-tap", "selector": selector, "point": point,
+                                **prepared, "dispatched": True, "receipt": receipt}
+                    await asyncio.sleep(.075)
+                raise TapError("unconfirmed", "Safari did not confirm the touch.", dispatched=True)
+    except (Exception, asyncio.CancelledError) as exc:
+        if isinstance(exc, TapError):
+            exc.details["dispatched"] = dispatched
+            raise
+        raise TapError("tap_failed" if dispatched is False else "unconfirmed",
+                       str(exc) or "The operation timed out.", dispatched=dispatched) from exc
+    finally:
+        with suppress(Exception):
+            await asyncio.wait_for(phase("cleanup"), 2)

@@ -1,0 +1,323 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pymobiledevice3==11.72.0"]
+# ///
+"""Open and test a web app in regular Safari on a USB-connected iPhone or iPad."""
+
+import argparse
+import asyncio
+import base64
+import json
+import os
+import sys
+import tempfile
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
+
+from PIL import Image
+from pymobiledevice3.lockdown import create_using_usbmux
+from pymobiledevice3.services.web_protocol.cdp_target import CdpTarget
+from pymobiledevice3.services.web_protocol.session_protocol import SessionProtocol
+from pymobiledevice3.services.webinspector import SAFARI, WebinspectorService, WirTypes
+from pymobiledevice3.usbmux import list_devices
+from selector_tap import TapError, tap_selector
+
+
+MEASURE = Path(__file__).with_name("measure.js").read_text(encoding="utf-8")
+FIELD = """(url, selector, action) => {
+    if (location.href !== url || document.visibilityState !== 'visible')
+        throw Error('Bring the test URL to the foreground in Safari.');
+    const matches = document.querySelectorAll(selector);
+    if (matches.length !== 1) throw Error('Expected exactly one field, found ' + matches.length);
+    const el = matches[0];
+    if (el.matches(':disabled') || el.readOnly || !(el.isContentEditable ||
+        el.matches('textarea, input:not([type]), input:is([type=text],[type=search],[type=email],[type=url],[type=tel],[type=password],[type=number])')))
+        throw Error('The selector must identify an editable text field.');
+    if (action === 'prepare') {
+        if (document.activeElement?.matches('input,textarea,[contenteditable]')) document.activeElement.blur();
+        el.scrollIntoView({block:'nearest', inline:'nearest', behavior:'instant'});
+        return true;
+    }
+    el.focus();
+    return document.activeElement === el;
+}"""
+
+
+def parse_url(value):
+    p = urlsplit(value)
+    if p.scheme not in ("http", "https") or not p.hostname:
+        raise argparse.ArgumentTypeError("Use an http(s) URL reachable from the phone.")
+    return urlunsplit((p.scheme, p.netloc, p.path or "/", p.query, p.fragment))
+
+
+def arguments():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--udid", default=os.environ.get("PYMOBILEDEVICE3_UDID"),
+                        help="USB device when several are connected")
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("doctor", help="check the USB device, Web Inspector and Developer Mode")
+    for action, description in {
+        "open": "open or reuse a foreground Safari tab",
+        "reload": "reload the visible test tab and wait for its new document",
+        "viewport": "measure the visible tab and selected elements",
+        "keyboard": "open the URL, focus a text field and measure before/after",
+        "screenshot": "capture the foreground test URL",
+        "tap": "perform a native screen tap on a CSS selector or normalized panel coordinates",
+    }.items():
+        cmd = commands.add_parser(action, help=description)
+        cmd.add_argument("url", type=parse_url)
+        if action in ("viewport", "keyboard"):
+            cmd.add_argument("--watch", action="append", default=[], metavar="CSS")
+        if action == "keyboard":
+            cmd.add_argument("--field", required=True, metavar="CSS")
+        if action in ("keyboard", "screenshot"):
+            cmd.add_argument("--out", type=Path, required=action == "screenshot", metavar="FILE.png")
+            cmd.add_argument("--image", choices=("device", "page"), default="device",
+                             help="device includes system UI; page crops WebKit content to the visual viewport")
+        if action == "tap":
+            cmd.add_argument("--selector", metavar="CSS", help="unique CSS selector in the visible document")
+            cmd.add_argument("x", nargs="?", type=float, help="0..1 in the panel's native orientation")
+            cmd.add_argument("y", nargs="?", type=float)
+    args = parser.parse_args()
+    if args.action == "tap":
+        if args.selector is not None:
+            if not args.selector.strip() or args.x is not None or args.y is not None:
+                parser.error("use --selector CSS alone, or supply two panel coordinates")
+        elif not all(n is not None and 0 <= n <= 1 for n in (args.x, args.y)):
+            parser.error("tap requires --selector CSS or two coordinates in [0, 1]")
+    if getattr(args, "out", None) and args.out.suffix.lower() != ".png":
+        parser.error("--out requires a .png filename")
+    return args
+
+
+@asynccontextmanager
+async def closing_service(service):
+    try:
+        yield service
+    finally:
+        await service.close()
+
+
+@asynccontextmanager
+async def attached(inspector, item):
+    app, page = item.application, item.page
+    if page.web_connection_id and page.web_connection_id != inspector.connection_id:
+        raise ValueError("This tab is in use by another debugger. Detach it and retry.")
+    sid = str(uuid.uuid4()).upper()
+    protocol = SessionProtocol(inspector, sid, app, page, method_prefix="")
+    try:
+        target = await asyncio.wait_for(CdpTarget.create(protocol), 5)
+    except BaseException:
+        await inspector.teardown_inspector_socket(sid, app.id_, page.id_)
+        raise
+    async with closing_service(target):
+        yield target
+
+
+async def evaluate(target, expression, gesture=False):
+    reply = await target.send_message_with_result("Runtime.evaluate", {
+        "expression": expression, "returnByValue": True, "emulateUserGesture": gesture,
+    })
+    result = reply.get("result", {})
+    value = result.get("result", {})
+    if result.get("wasThrown") or "value" not in value:
+        raise RuntimeError(value.get("description") or reply.get("error", {}).get("message")
+                           or "Safari did not return a value. Check the URL and unlock the device.")
+    return value["value"]
+
+
+def expression(function, *args):
+    return f"({function})({', '.join(map(json.dumps, args))})"
+
+
+async def safari_pages(inspector):
+    pages = await inspector.get_open_application_pages(0.35)
+    result = []
+    for item in pages:
+        app = item.application
+        host = inspector.connected_application.get(app.host)
+        if app.bundle == SAFARI or (host and host.bundle == SAFARI):
+            if item.page.type_ in (WirTypes.WEB, WirTypes.WEB_PAGE):
+                result.append(item)
+    return result
+
+
+async def visible_match(inspector, pages, url):
+    for item in pages:
+        if item.page.web_url == url:
+            async with attached(inspector, item) as target:
+                if await evaluate(target, "location.href === " + json.dumps(url) +
+                                  " && document.visibilityState === 'visible'"):
+                    return item
+    return None
+
+
+async def get_tab(inspector, url, may_open):
+    if may_open:
+        await inspector.open_app(SAFARI)
+    pages = await safari_pages(inspector)
+    match = await visible_match(inspector, pages, url)
+    if match:
+        return match
+    if not may_open:
+        raise ValueError("The exact URL is not visible in Safari. Use open first.")
+    # Open a separate tab. Never navigate an unrelated tab to the test site.
+    for item in sorted(pages, key=lambda page: bool(page.application.active), reverse=True):
+        if item.page.web_connection_id:
+            continue
+        async with attached(inspector, item) as target:
+            try:
+                visible = await evaluate(target, "document.visibilityState === 'visible'")
+            except (TimeoutError, RuntimeError):
+                continue  # A suspended background page may never answer Web Inspector.
+            if not visible:
+                continue
+            await evaluate(target, "void window.open(" + json.dumps(url) + ", '_blank', 'noopener'); true", True)
+            break
+    else:
+        raise ValueError("Open one ordinary webpage in Safari as a starting tab, then retry.")
+    for _ in range(20):
+        match = await visible_match(inspector, await safari_pages(inspector), url)
+        if match:
+            return match
+    raise ValueError("Safari did not show the requested URL. Check reachability, redirects, "
+                     "and whether Safari opened the new tab in the background.")
+
+
+async def reload_tab(target, url):
+    previous = await evaluate(target, "performance.timeOrigin")
+    await evaluate(target, "if (location.href !== " + json.dumps(url) +
+                   ") throw Error('Test URL changed'); setTimeout(() => location.reload(), 0); true")
+    for _ in range(40):
+        await asyncio.sleep(0.25)
+        try:
+            ready = await evaluate(target, "location.href === " + json.dumps(url) +
+                                   " && performance.timeOrigin !== " + json.dumps(previous) +
+                                   " && document.readyState === 'complete'")
+        except RuntimeError:
+            continue  # WebKit is switching from the old document to the new one.
+        if ready:
+            return
+    raise RuntimeError("The reloaded document did not finish loading at the expected URL.")
+
+
+async def native(udid, *args):
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "pymobiledevice3", "developer", *args,
+        env={**os.environ, "PYMOBILEDEVICE3_UDID": udid},
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), 40)
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+    if proc.returncode:
+        detail = (stderr or stdout).decode(errors="replace").strip()
+        raise RuntimeError("Device service failed. Check Developer Mode and the mounted developer image. " + detail[-1200:])
+
+
+async def capture(target, udid, url, metrics, out, kind, field=None):
+    out = out.resolve()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    guard = "location.href === " + json.dumps(url) + " && document.visibilityState === 'visible'"
+    if not await evaluate(target, guard):
+        raise ValueError("The test tab left the foreground before capture.")
+    with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+        path = Path(tmp) / "capture.png"
+        if kind == "device":
+            await native(udid, "dvt", "screenshot", str(path))
+        else:
+            v = metrics["visual"]
+            rect = dict(x=round(v["pageLeft"]), y=round(v["pageTop"]),
+                        width=round(v["width"]), height=round(v["height"]), coordinateSystem="Page")
+            reply = await target.send_message_with_result("Page.snapshotRect", rect)
+            data = reply.get("result", {}).get("dataURL", "")
+            if not data.startswith("data:image/png;base64,"):
+                raise RuntimeError("Safari did not return a PNG for the visible page.")
+            path.write_bytes(base64.b64decode(data.split(",", 1)[1], validate=True))
+        with Image.open(path) as image:
+            if image.format != "PNG":
+                raise RuntimeError("The device returned an unexpected image format.")
+            size = image.size
+            image.verify()
+        final = await evaluate(target, expression(MEASURE, url, [field] if field else []))
+        if not final["visible"] or final["visual"] != metrics["visual"]:
+            raise ValueError("The foreground tab or its visual viewport changed during capture. Retry.")
+        if field and not final["elements"][0].get("focused"):
+            raise ValueError("The field lost focus during capture. Retry.")
+        os.replace(path, out)
+    return {"path": str(out), "kind": kind, "width": size[0], "height": size[1]}
+
+
+async def run(args):
+    devices = [d for d in await list_devices() if d.is_usb and (not args.udid or d.serial == args.udid)]
+    if len(devices) != 1:
+        raise ValueError(f"{len(devices)} matching USB devices. Connect and trust one device or select --udid.")
+    udid = devices[0].serial
+    async with await create_using_usbmux(serial=udid, connection_type="USB", pair_timeout=12) as device:
+        developer = await device.get_developer_mode_status()
+        needs_native = args.action == "tap" or (getattr(args, "out", None) and args.image == "device")
+        if needs_native and not developer:
+            raise ValueError("Developer Mode is off. Enable it for native input or full device PNGs. "
+                             "Use --image page for a WebKit-only PNG.")
+        async with closing_service(WebinspectorService(device)) as inspector:
+            await inspector.connect()
+            if args.action == "doctor":
+                pages = await safari_pages(inspector)
+                return {"ios": device.product_version, "usb": True, "webInspector": True,
+                        "developerMode": developer, "safariPages": len(pages)}
+            item = await get_tab(inspector, args.url, args.action in ("open", "keyboard"))
+            async with attached(inspector, item) as target:
+                if args.action == "reload":
+                    await reload_tab(target, args.url)
+                selectors = list(getattr(args, "watch", []))
+                if args.action == "keyboard":
+                    selectors = list(dict.fromkeys([args.field, *selectors]))
+                measurement = expression(MEASURE, args.url, selectors)
+                metrics = await evaluate(target, measurement)
+                if not metrics["visible"]:
+                    raise ValueError("Bring the test tab to the foreground in Safari.")
+                result = {"url": args.url, "ios": device.product_version}
+                if args.action == "tap":
+                    if args.selector is not None:
+                        async def evaluate_phase(script, *values):
+                            return await evaluate(target, expression(script, *values))
+                        return {**result, **await tap_selector(udid, args.url, args.selector, evaluate_phase)}
+                    await native(udid, "core-device", "hid", "tap", str(args.x), str(args.y))
+                    return {**result, "input": "native-panel-tap", "point": [args.x, args.y]}
+                if args.action == "keyboard":
+                    await evaluate(target, expression(FIELD, args.url, args.field, "prepare"))
+                    await asyncio.sleep(0.8)
+                    before = await evaluate(target, measurement)
+                    if not await evaluate(target, expression(FIELD, args.url, args.field, "focus"), True):
+                        raise ValueError("Safari did not focus the field.")
+                    await asyncio.sleep(1.2)
+                    metrics = await evaluate(target, measurement)
+                    delta = metrics["visual"]["height"] - before["visual"]["height"]
+                    result.update(input="webkit-focus", before=before, visualHeightDelta=delta,
+                                  viewportShrank=delta < 0)
+                    if not metrics["visible"] or not metrics["elements"][0]["focused"]:
+                        raise ValueError("The target field lost focus before measurement.")
+                result["viewport"] = metrics
+                if getattr(args, "out", None):
+                    result["screenshot"] = await capture(target, udid, args.url, metrics, args.out,
+                                                         args.image, getattr(args, "field", None))
+                return result
+
+
+if __name__ == "__main__":
+    try:
+        options = arguments()
+        print(json.dumps(asyncio.run(asyncio.wait_for(run(options), timeout=80)), ensure_ascii=True))
+    except TapError as error:
+        print(json.dumps(error.details, ensure_ascii=True), file=sys.stderr)
+        sys.exit(1)
+    except Exception as error:
+        print(json.dumps({"error": type(error).__name__, "message": str(error) or
+                          "Device operation failed. Unlock the phone and check Web Inspector and USB pairing."}),
+              file=sys.stderr)
+        sys.exit(1)

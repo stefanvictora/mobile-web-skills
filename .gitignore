@@ -1,0 +1,8 @@
+# Lokale Entwicklungsumgebung
+.idea/
+.venv/
+__pycache__/
+*.py[cod]
+
+# Geräte-Screenshots und Messprotokolle
+/artifacts/
