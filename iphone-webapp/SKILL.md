@@ -43,6 +43,8 @@ Das CLI prüft mehrere Punkte auf der sichtbaren Elementfläche. Eine kurz einge
 
 Bei `target_obscured` nennt `blocker` das Element am ersten geprüften Punkt. `dispatched: false` bedeutet, dass der Agent das Layout untersuchen kann, bevor er erneut tippt. Bei einem Fehler mit `dispatched: true` oder `null` kann die Aktion bereits erfolgt sein, etwa wenn der Tap eine Navigation ausgelöst hat. Prüfe den Zustand vor einem weiteren Tap.
 
+Bei `calibration_failed` mit `markers: 0` prüfe das vollständige Gerätebild. WebKit kann den Tab als sichtbar melden, während auf dem Display die Safari-Tabübersicht geöffnet ist oder ein natives Textmenü den Zielpunkt überlagert. Bringe die Testseite in den Vordergrund, schließe ein überlagerndes Menü und miss den Ausgangszustand erneut. Wenn während der Messung jemand am Gerät tippt, wiederhole den Ablauf ab diesem Zustand.
+
 Für eine Stelle ohne eigenes DOM-Element, etwa in einem Canvas, bleibt `tap $url $x $y` verfügbar. Bestimme die Koordinaten aus einem aktuellen Geräte-Screenshot als Anteile des Panels in nativer Ausrichtung und berücksichtige dabei die Rotation.
 
 ## Wenn das Gerät fehlt oder ein Bild ausbleibt
