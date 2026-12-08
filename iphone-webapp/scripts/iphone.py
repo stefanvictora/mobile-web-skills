@@ -7,9 +7,11 @@
 import argparse
 import asyncio
 import base64
+import io
 import json
 import math
 import os
+import shutil
 import sys
 import tempfile
 import uuid
@@ -17,7 +19,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
-from PIL import Image
+from PIL import Image, ImageCms, ImageOps
 from pymobiledevice3.lockdown import create_using_usbmux
 from pymobiledevice3.services.web_protocol.cdp_target import CdpTarget
 from pymobiledevice3.services.web_protocol.session_protocol import SessionProtocol
@@ -84,7 +86,8 @@ def arguments():
         if action == "keyboard":
             cmd.add_argument("--field", required=True, metavar="CSS")
         if action in ("keyboard", "screenshot"):
-            cmd.add_argument("--out", type=Path, required=action == "screenshot", metavar="FILE.png")
+            cmd.add_argument("--out", type=Path, required=action == "screenshot", metavar="FILE.png",
+                             help="save the full PNG and a smaller FILE.preview.jpg alongside it")
             cmd.add_argument("--image", choices=("device", "page"), default="device",
                              help="device includes system UI; page crops WebKit content to the visual viewport")
         if action == "tap":
@@ -242,6 +245,50 @@ async def native(udid, *args):
         raise RuntimeError("Device service failed. Check Developer Mode and the mounted developer image. " + detail[-1200:])
 
 
+def write_screenshot_preview(png, jpeg):
+    with Image.open(png) as image:
+        rgba = ImageOps.exif_transpose(image).convert("RGBA")
+        rgba.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
+        rgb = Image.new("RGB", rgba.size, "white")
+        rgb.paste(rgba, mask=rgba.getchannel("A"))
+        if profile := image.info.get("icc_profile"):
+            try:
+                source = ImageCms.ImageCmsProfile(io.BytesIO(profile))
+                pixels = rgb.convert("L") if source.profile.xcolor_space.strip() == "GRAY" else rgb
+                rgb = ImageCms.profileToProfile(pixels, source, ImageCms.createProfile("sRGB"), outputMode="RGB")
+            except (OSError, ImageCms.PyCMSError):
+                pass  # An unreadable color profile can still accompany a valid screenshot.
+        rgb.save(jpeg, "JPEG", quality=82, optimize=True)
+        return {"width": rgb.width, "height": rgb.height, "bytes": jpeg.stat().st_size}
+
+
+def publish_screenshot(png, jpeg, out, preview_out):
+    # Serialize writers for the brief two-file publish. Both OS locks release on process exit.
+    if os.name == "nt":
+        lock_path = out.with_suffix(".preview.lock")
+        fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_TEMPORARY | os.O_RDWR)
+    else:
+        import fcntl
+        fd = os.open(out.parent, os.O_RDONLY)
+    try:
+        if os.name != "nt":
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        backup = jpeg.with_suffix(".bak")
+        if preview_out.exists():
+            shutil.copyfile(preview_out, backup)
+        os.replace(jpeg, preview_out)
+        try:
+            os.replace(png, out)
+        except OSError:
+            if backup.exists():
+                os.replace(backup, preview_out)
+            else:
+                preview_out.unlink()
+            raise
+    finally:
+        os.close(fd)
+
+
 async def capture(target, udid, url, metrics, out, kind, field=None):
     out = out.resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -266,13 +313,18 @@ async def capture(target, udid, url, metrics, out, kind, field=None):
                 raise RuntimeError("The device returned an unexpected image format.")
             size = image.size
             image.verify()
+        jpeg = Path(tmp) / "preview.jpg"
+        preview = write_screenshot_preview(path, jpeg)
+        preview_out = out.with_suffix(".preview.jpg")
+        png_bytes = path.stat().st_size
         final = await evaluate(target, expression(MEASURE, url, [field] if field else []))
         if not final["visible"] or final["visual"] != metrics["visual"]:
             raise ValueError("The foreground tab or its visual viewport changed during capture. Retry.")
         if field and not final["elements"][0].get("focused"):
             raise ValueError("The field lost focus during capture. Retry.")
-        os.replace(path, out)
-    return {"path": str(out), "kind": kind, "width": size[0], "height": size[1]}
+        publish_screenshot(path, jpeg, out, preview_out)
+    return {"preview": {"path": str(preview_out), **preview}, "path": str(out),
+            "kind": kind, "width": size[0], "height": size[1], "bytes": png_bytes}
 
 
 async def run(args):

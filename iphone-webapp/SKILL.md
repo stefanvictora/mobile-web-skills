@@ -14,6 +14,10 @@ uv run --python 3.14 --script $cli doctor
 
 Wähle die URL der konkreten Seite im Projekt. Für einen lokalen Devserver müssen iPhone und Rechner einander erreichen können, etwa über dieselbe WLAN-Verbindung und eine LAN-Adresse, auf der der Server lauscht. `localhost` in Safari gehört zum iPhone. Auch eine bestehende Staging-URL funktioniert.
 
+## Screenshots ansehen
+
+Öffne bei `screenshot` und `keyboard --out` zuerst **`screenshot.preview.path`** aus der JSON-Ausgabe. Diese JPEG-Vorschau reicht für die meisten Fragen zu Layout, Tastatur und Überdeckung. Öffne das PNG unter `screenshot.path` nur, wenn du mehr Detail brauchst, etwa für kleine Schrift, feine Linien oder einen pixelgenauen Vergleich. Aus `--out artifacts/test.png` entstehen `test.png` und `test.preview.jpg` im selben Ordner. Das gilt auch für `--image page`.
+
 ## Tastatur und Layout
 
 Ersetze URL und Selektoren im Beispiel. Verwende ein eindeutiges Texteingabefeld. `--watch` kann mehrfach vorkommen, etwa für den fixierten Footer und seinen Absende-Button.
@@ -23,9 +27,9 @@ $url = 'https://staging.example.org/checkout'
 uv run --python 3.14 --script $cli keyboard $url --field '#email' --watch 'button[type=submit]' --out artifacts/iphone-before.png
 ```
 
-`keyboard` öffnet oder verwendet den sichtbaren Safari-Tab, verlässt ein bereits fokussiertes Feld für die Ausgangsmessung und fokussiert das Testfeld über WebKit mit emulierter Benutzergeste. Die JSON-Ausgabe enthält `before`, `viewport`, `visualHeightDelta` in CSS-Pixeln und den absoluten PNG-Pfad. Prüfe `focused` und die Elementrechtecke. Öffne das Gerätebild, um Tastatur und Überdeckung tatsächlich zu beurteilen. Auf einem iPad kann eine schwebende Tastatur ein Feld bei unveränderter Viewport-Höhe verdecken.
+`keyboard` öffnet oder verwendet den sichtbaren Safari-Tab, verlässt ein bereits fokussiertes Feld für die Ausgangsmessung und fokussiert das Testfeld über WebKit mit emulierter Benutzergeste. Die JSON-Ausgabe enthält `before`, `viewport` und `visualHeightDelta` in CSS-Pixeln. Prüfe `focused` und die Elementrechtecke und gleiche die Messung mit der Vorschau ab. Auf einem iPad kann eine schwebende Tastatur ein Feld bei unveränderter Viewport-Höhe verdecken.
 
-Nach einer UI-Änderung den sichtbaren Tab mit `reload $url` neu laden und denselben Test mit einem anderen Ausgabepfad wiederholen. Vergleiche Feld, Button und den sichtbaren Platz, bevor du den Fix als verifiziert meldest. Ein neuer Lauf mit demselben PNG-Pfad ersetzt das vorhandene Bild.
+Nach einer UI-Änderung den sichtbaren Tab mit `reload $url` neu laden und denselben Test mit einem anderen Ausgabepfad wiederholen. Vergleiche Feld, Button und den sichtbaren Platz, bevor du den Fix als verifiziert meldest. Ein neuer Lauf mit demselben PNG-Pfad ersetzt beide Bilder.
 
 ## Echte Touch-Eingaben und einzelne Messungen
 
