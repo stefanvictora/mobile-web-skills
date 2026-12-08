@@ -1,0 +1,3 @@
+interface:
+  display_name: "Mobile Safari Testing"
+  short_description: "Test touch and keyboard behavior on iPhone and iPad"

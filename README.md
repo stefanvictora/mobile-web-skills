@@ -1,20 +1,20 @@
 # Test web apps on iPhone and iPad with Codex
 
-The `iphone-webapp` skill lets a Codex agent test a web app in Safari on a USB-connected iPhone or iPad. The agent can open a page, tap a field using a CSS selector, measure the visual viewport with the keyboard open, and capture a screenshot of the whole display.
+The `mobile-safari-testing` skill lets a Codex agent test a web app in Safari on a USB-connected iPhone or iPad. The agent can open a page, tap a field using a CSS selector, measure the visual viewport with the keyboard open, and capture a screenshot of the whole display.
 
 ## Run from the repository
 
 From the repository root, use `uv` in PowerShell to check the device connection and list the available commands.
 
 ```powershell
-$cli = './iphone-webapp/scripts/iphone.py'
+$cli = './mobile-safari-testing/scripts/iphone.py'
 uv run --python 3.14 --script $cli doctor
 uv run --python 3.14 --script $cli --help
 ```
 
-To use the skill across projects, copy the entire `iphone-webapp` folder into your personal Codex skills directory. For device setup and examples covering the keyboard, native taps, and screenshots, see the [skill guide](iphone-webapp/SKILL.md).
+To use the skill across projects, copy the entire `mobile-safari-testing` folder into your personal Codex skills directory and invoke it with `$mobile-safari-testing`. For device setup and examples covering the keyboard, native taps, and screenshots, see the [skill guide](mobile-safari-testing/SKILL.md).
 
-To inspect an animation, use `record` to capture a short device video, a sheet of timestamped frames, and viewport measurements. Use `review` to inspect an existing iPhone recording offline. See [Record a keyboard transition](iphone-webapp/SKILL.md#record-a-keyboard-transition) and [Review a recording](iphone-webapp/SKILL.md#review-a-recording).
+To inspect an animation, use `record` to capture a short device video, a sheet of timestamped frames, and viewport measurements. Use `review` to inspect an existing iPhone recording offline. See [Record a keyboard transition](mobile-safari-testing/SKILL.md#record-a-keyboard-transition) and [Review a recording](mobile-safari-testing/SKILL.md#review-a-recording).
 
 ## Tests
 

@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-SCRIPTS = Path(__file__).resolve().parents[1] / "iphone-webapp" / "scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "mobile-safari-testing" / "scripts"
 CLI = Path(sys.argv[1]).resolve() if __name__ == "__main__" and len(sys.argv) > 1 else SCRIPTS / "iphone.py"
 sys.path.insert(0, str(SCRIPTS))
 import iphone

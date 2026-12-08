@@ -8,7 +8,7 @@ from pathlib import Path
 import av
 from PIL import Image
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "iphone-webapp" / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mobile-safari-testing" / "scripts"))
 from screen_record import CLOCK, VideoCapture, write_mp4
 from video_review import inspect_clip, review_file, transition_frames
 

@@ -1,6 +1,6 @@
 ---
-name: iphone-webapp
-description: Test mobile web apps in Safari on a USB-connected iPhone or iPad. Check keyboard layout, visual viewport changes and native touch targets with device screenshots. Analyze animations from short screen recordings or existing iPhone videos.
+name: mobile-safari-testing
+description: Test web apps in Safari on a USB-connected iPhone or iPad. Check keyboard layout, visual viewport changes, and native touch targets with device screenshots. Record UI transitions or review existing screen recordings offline.
 ---
 
 # Test a web app in iOS Safari
@@ -8,7 +8,7 @@ description: Test mobile web apps in Safari on a USB-connected iPhone or iPad. C
 Run the CLI from the **project under test** so artifacts land in that project. Resolve `scripts/iphone.py` relative to this skill. The personal installation on Windows uses this path.
 
 ```powershell
-$cli = Join-Path $env:USERPROFILE '.codex/skills/iphone-webapp/scripts/iphone.py'
+$cli = Join-Path $env:USERPROFILE '.codex/skills/mobile-safari-testing/scripts/iphone.py'
 ```
 
 For a live test, run `uv run --python 3.14 --script $cli doctor` and set `$url` to the page you want to test. Use a staging URL or a dev server listening on an address the phone can reach. In Safari, `localhost` points to the phone. For an existing video, go straight to [Review a recording](#review-a-recording).

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 
-const measureSource = readFileSync(new URL('./iphone-webapp/scripts/measure.js', import.meta.url), 'utf8');
+const measureSource = readFileSync(new URL('./mobile-safari-testing/scripts/measure.js', import.meta.url), 'utf8');
 
 function focusInput(expectedURL, selector) {
   if (location.href !== expectedURL) throw new Error('Der Test-Tab hat die URL gewechselt.');
