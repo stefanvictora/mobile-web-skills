@@ -4,7 +4,7 @@ import asyncio
 import io
 import re
 import uuid
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageCms
@@ -78,7 +78,7 @@ def panel_point(image, display):
     return [nx, ny]
 
 
-async def tap_selector(udid, url, selector, evaluate_phase):
+async def tap_selector(udid, url, selector, evaluate_phase, *, rsd=None, on_dispatch=None):
     from pymobiledevice3.remote.core_device.device_info import DeviceInfoService, select_display
     from pymobiledevice3.remote.core_device.hid_service import IndigoHIDService
     from pymobiledevice3.remote.core_device.screen_capture_service import ScreenCaptureService
@@ -95,17 +95,20 @@ async def tap_selector(udid, url, selector, evaluate_phase):
     dispatched = False
     try:
         prepared = await phase("prepare")
-        async with UserspaceRsdTunnel(serial=udid, remotepairing_fallback=False) as rsd:
+        connection = nullcontext(rsd) if rsd is not None else UserspaceRsdTunnel(serial=udid, remotepairing_fallback=False)
+        async with connection as rsd:
             async with (DeviceInfoService(rsd) as info, ScreenCaptureService(rsd) as capture,
                         IndigoHIDService(rsd) as hid):
                 display = select_display(await info.get_display_info())
                 reply = await capture.capture_screenshot(display.get("uniqueId"))
                 with Image.open(io.BytesIO(reply["image"])) as image:
-                    point = panel_point(image, display)
+                    point = await asyncio.to_thread(panel_point, image, display)
                 latest = select_display(await info.get_display_info())
                 if any(display.get(k) != latest.get(k) for k in ("displayId", "currentOrientation", "nativeSize")):
                     raise TapError("display_changed", "Display changed during calibration.")
                 await phase("arm")
+                if on_dispatch is not None:
+                    on_dispatch()
                 dispatched = None  # The device may receive the command even if this await fails.
                 await hid.tap(*point)
                 dispatched = True

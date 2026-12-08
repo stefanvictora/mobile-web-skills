@@ -1,6 +1,6 @@
 ---
 name: iphone-webapp
-description: Teste die mobile UI einer eigenen Webapp in Safari auf einem per USB verbundenen iPhone oder iPad. Öffne Test-URLs, tippe auf Felder, miss den sichtbaren Viewport mit Bildschirmtastatur und prüfe Layoutänderungen anhand von Geräte-Screenshots.
+description: Teste mobile Webapps in Safari auf einem per USB verbundenen iPhone oder iPad. Tippe auf Felder und prüfe Viewport, Tastatur und Layout mit Geräte-Screenshots. Analysiere Animationen mit kurzen Bildschirmaufnahmen oder vorhandenen iPhone-Videos.
 ---
 
 # Mobile UI auf dem iPhone prüfen
@@ -46,6 +46,25 @@ Bei `target_obscured` nennt `blocker` das Element am ersten geprüften Punkt. `d
 Bei `calibration_failed` mit `markers: 0` prüfe das vollständige Gerätebild. WebKit kann den Tab als sichtbar melden, während auf dem Display die Safari-Tabübersicht geöffnet ist oder ein natives Textmenü den Zielpunkt überlagert. Bringe die Testseite in den Vordergrund, schließe ein überlagerndes Menü und miss den Ausgangszustand erneut. Wenn während der Messung jemand am Gerät tippt, wiederhole den Ablauf ab diesem Zustand.
 
 Für eine Stelle ohne eigenes DOM-Element, etwa in einem Canvas, bleibt `tap $url $x $y` verfügbar. Bestimme die Koordinaten aus einem aktuellen Geräte-Screenshot als Anteile des Panels in nativer Ausrichtung und berücksichtige dabei die Rotation.
+
+## Bewegungen beim Öffnen und Schließen der Tastatur
+
+Für einen bewegten Ablauf auf iOS 27+ öffne den Testtab und nimm den konkreten Auslöser auf. Wähle als Ausgabe einen neuen Ordner pro Lauf. Im Beispiel ist `#composer` das Eingabefeld und `.composer-bar` die Leiste, deren Position dich interessiert.
+
+```powershell
+uv run --python 3.14 --script $cli open $url
+uv run --python 3.14 --script $cli record $url --tap '#composer' --watch '.composer-bar' --seconds 2 --out artifacts/keyboard-open
+```
+
+`record` wartet auf das erste vollständige Schlüsselbild, bevor es den nativen Tap ausführt. Für das Schließen starte mit offener Tastatur und wähle den Schließen-Button der Webapp als Tap-Ziel. Ohne `--tap` kannst du den Ablauf während der Aufnahme am Gerät selbst auslösen. Die Dauer beträgt 0,25 bis 12 Sekunden, beim automatisierten Tap zuzüglich Vorlauf. Die Aufnahme erfasst das ganze Display ohne Ton.
+
+Öffne zuerst `frames.jpg`. Die Zeit unter jedem Bild gehört zum tatsächlichen Videoframe. Bei automatischem Tap wählt das CLI bis zu zwölf Bilder anhand der sichtbaren Veränderung rund um den Tap. In `timeline.json` findest du den Tap-Zeitpunkt, den sichtbaren Viewport und die Rechtecke der beobachteten Elemente. Diese Messungen sind über die Empfangszeit am PC angenähert. Ein großer Bildabstand allein belegt keinen Ruckler in der Webapp. Prüfe im `video.mp4`, welches Element sich vor oder nach der Tastatur bewegt. Ein Vorher/Nachher-Vergleich gelingt mit derselben Aktion und denselben Selektoren.
+
+Eine vorhandene MOV- oder MP4-Datei kannst du ohne angeschlossenes Gerät auswerten. Das gilt auch für das erzeugte `video.mp4`. Mit `--start` und `--seconds` konzentrierst du die Bildreihe auf einen kurzen Ausschnitt, hier von 1,2 bis 1,8 Sekunden.
+
+```powershell
+uv run --python 3.14 --script $cli review ./aufnahme.mov --start 1.2 --seconds 0.6 --out artifacts/keyboard-detail
+```
 
 ## Wenn das Gerät fehlt oder ein Bild ausbleibt
 

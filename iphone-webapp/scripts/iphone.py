@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pymobiledevice3==11.72.0"]
+# dependencies = ["pymobiledevice3==11.72.0", "av==19.0.2"]
 # ///
 """Open and test a web app in regular Safari on a USB-connected iPhone or iPad."""
 
@@ -8,6 +8,7 @@ import argparse
 import asyncio
 import base64
 import json
+import math
 import os
 import sys
 import tempfile
@@ -58,18 +59,28 @@ def arguments():
                         help="USB device when several are connected")
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("doctor", help="check the USB device, Web Inspector and Developer Mode")
+    review = commands.add_parser("review", help="make timestamped frames from a local MOV or MP4")
+    review.add_argument("video", type=Path)
+    review.add_argument("--out", type=Path, required=True, metavar="NEW_DIR")
+    review.add_argument("--start", type=float, default=0, metavar="SECONDS")
+    review.add_argument("--seconds", type=float, help="length of the window shown on the sheet")
     for action, description in {
         "open": "open or reuse a foreground Safari tab",
         "reload": "reload the visible test tab and wait for its new document",
         "viewport": "measure the visible tab and selected elements",
         "keyboard": "open the URL, focus a text field and measure before/after",
         "screenshot": "capture the foreground test URL",
+        "record": "record a short device video with a frame sheet and viewport measurements",
         "tap": "perform a native screen tap on a CSS selector or normalized panel coordinates",
     }.items():
         cmd = commands.add_parser(action, help=description)
         cmd.add_argument("url", type=parse_url)
-        if action in ("viewport", "keyboard"):
+        if action in ("viewport", "keyboard", "record"):
             cmd.add_argument("--watch", action="append", default=[], metavar="CSS")
+        if action == "record":
+            cmd.add_argument("--out", type=Path, required=True, metavar="NEW_DIR")
+            cmd.add_argument("--tap", metavar="CSS", help="native tap after the video stream is ready")
+            cmd.add_argument("--seconds", type=float, default=3, help="seconds after the tap, or total if manual (0.25 to 12)")
         if action == "keyboard":
             cmd.add_argument("--field", required=True, metavar="CSS")
         if action in ("keyboard", "screenshot"):
@@ -87,7 +98,14 @@ def arguments():
                 parser.error("use --selector CSS alone, or supply two panel coordinates")
         elif not all(n is not None and 0 <= n <= 1 for n in (args.x, args.y)):
             parser.error("tap requires --selector CSS or two coordinates in [0, 1]")
-    if getattr(args, "out", None) and args.out.suffix.lower() != ".png":
+    if args.action == "review":
+        if not math.isfinite(args.start) or args.start < 0:
+            parser.error("--start requires a finite nonnegative number")
+        if args.seconds is not None and not (math.isfinite(args.seconds) and args.seconds > 0):
+            parser.error("--seconds requires a finite positive number")
+    if args.action == "record" and not .25 <= args.seconds <= 12:
+        parser.error("--seconds must lie between 0.25 and 12")
+    if args.action in ("screenshot", "keyboard") and args.out and args.out.suffix.lower() != ".png":
         parser.error("--out requires a .png filename")
     return args
 
@@ -145,11 +163,15 @@ async def safari_pages(inspector):
 
 
 async def visible_match(inspector, pages, url):
-    for item in pages:
+    for item in sorted(pages, key=lambda p: p.page.id_, reverse=True):
         if item.page.web_url == url:
             async with attached(inspector, item) as target:
-                if await evaluate(target, "location.href === " + json.dumps(url) +
-                                  " && document.visibilityState === 'visible'"):
+                try:
+                    visible = await evaluate(target, "location.href === " + json.dumps(url) +
+                                             " && document.visibilityState === 'visible'")
+                except (RuntimeError, TimeoutError):
+                    continue  # Another tab at this URL can be suspended in the background.
+                if visible:
                     return item
     return None
 
@@ -254,13 +276,16 @@ async def capture(target, udid, url, metrics, out, kind, field=None):
 
 
 async def run(args):
+    if args.action == "review":
+        from video_review import review_file
+        return review_file(args.video, args.out, args.start, args.seconds)
     devices = [d for d in await list_devices() if d.is_usb and (not args.udid or d.serial == args.udid)]
     if len(devices) != 1:
         raise ValueError(f"{len(devices)} matching USB devices. Connect and trust one device or select --udid.")
     udid = devices[0].serial
     async with await create_using_usbmux(serial=udid, connection_type="USB", pair_timeout=12) as device:
         developer = await device.get_developer_mode_status()
-        needs_native = args.action == "tap" or (getattr(args, "out", None) and args.image == "device")
+        needs_native = args.action in ("record", "tap") or (getattr(args, "out", None) and args.image == "device")
         if needs_native and not developer:
             raise ValueError("Developer Mode is off. Enable it for native input or full device PNGs. "
                              "Use --image page for a WebKit-only PNG.")
@@ -282,10 +307,14 @@ async def run(args):
                 if not metrics["visible"]:
                     raise ValueError("Bring the test tab to the foreground in Safari.")
                 result = {"url": args.url, "ios": device.product_version}
+                async def evaluate_phase(script, *values):
+                    return await evaluate(target, expression(script, *values))
+                if args.action == "record":
+                    from screen_record import record
+                    return await record(args, udid, device.product_version,
+                                        lambda: evaluate(target, measurement), evaluate_phase)
                 if args.action == "tap":
                     if args.selector is not None:
-                        async def evaluate_phase(script, *values):
-                            return await evaluate(target, expression(script, *values))
                         return {**result, **await tap_selector(udid, args.url, args.selector, evaluate_phase)}
                     await native(udid, "core-device", "hid", "tap", str(args.x), str(args.y))
                     return {**result, "input": "native-panel-tap", "point": [args.x, args.y]}
