@@ -1,6 +1,6 @@
 ---
 name: mobile-safari-testing
-description: Test web apps in Safari on a USB-connected iPhone or iPad. Exercise native taps and swipes, check keyboard layout and visual viewport changes, and capture device screenshots. Record UI transitions or review existing screen recordings offline.
+description: Test web apps in Safari on a USB-connected iPhone or iPad. Exercise native taps, swipes and two-finger pinches, check keyboard layout and visual viewport changes, and capture device screenshots. Record UI transitions or review existing screen recordings offline.
 ---
 
 # Test a web app in iOS Safari
@@ -67,6 +67,19 @@ For a custom path inside a canvas, `swipe $url --points 0.8 0.7 0.2 0.7 --durati
 
 Check the effect in the JSON. Compare `before.scroll.y` and `after.scroll.y` for page scrolling, or a watched child's `x` or `y` in `before.elements` and `after.elements` for a scrollable container. `dispatched` confirms device input. If the gesture navigates, or an animation is still running, inspect the resulting tab or take a screenshot before repeating it.
 
+## Test a two-finger pinch
+
+Use `out` to spread two fingers and zoom in, or `in` to bring them together and zoom out. Omit the selector for a gesture in the visible page. To target a map, image or canvas, pass its unique CSS selector.
+
+```powershell
+uv run --python 3.14 --script $cli pinch $url out
+uv run --python 3.14 --script $cli pinch $url in --selector '#map' --factor 1.5 --watch '#map .tile'
+```
+
+By default the wider finger spacing is twice the narrower spacing. Set `--factor` above 1 to change that ratio and `--duration` for the travel time in seconds. The CLI fits the gesture to the visible area. Use `--axis horizontal` or `--axis vertical` when testing a control that responds along one axis.
+
+Check `receipt.contacts` for the two trusted starting touches and `receipt.hitTarget` for whether both landed on the target. For page zoom, compare `before.visual.scale` and `after.visual.scale`. A map or canvas can handle the gesture itself while the page scale stays constant. Check its zoom indicator, a watched element's size, or a screenshot for that case. Use the observed change when reporting the result.
+
 ## Record a keyboard transition
 
 On iOS 27+, open the test tab and record the action that triggers the transition. Use a new output directory for each run. Here `#composer` opens the keyboard and `.composer-bar` is the element whose position matters.
@@ -92,4 +105,4 @@ uv run --python 3.14 --script $cli review ./recording.mov --start 1.2 --seconds 
 
 - **USB and Web Inspector.** Unlock the device, trust the PC and enable **Settings → Apps → Safari → Advanced → Web Inspector**. If several devices are connected, list them with `uvx --from pymobiledevice3==11.72.0 pymobiledevice3 usbmux list`, then pass `--udid ID` before the subcommand.
 - **Safari tab.** To open a new tab, start with an ordinary webpage loaded in Safari. `open` preserves that page. Measurements require the exact visible URL, including path, query and fragment. After a redirect, use the final URL.
-- **Developer Mode.** Full-device images, native taps and swipes require Developer Mode and a mounted developer image. Confirm Developer Mode on the device after its restart. For initial setup or after a reboot, mount the image with `uvx --from pymobiledevice3==11.72.0 pymobiledevice3 mounter auto-mount`.
+- **Developer Mode.** Full-device images and native gestures require Developer Mode and a mounted developer image. Confirm Developer Mode on the device after its restart. For initial setup or after a reboot, mount the image with `uvx --from pymobiledevice3==11.72.0 pymobiledevice3 mounter auto-mount`.

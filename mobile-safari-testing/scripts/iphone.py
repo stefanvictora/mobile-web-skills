@@ -76,10 +76,11 @@ def arguments():
         "record": "record a short device video with a frame sheet and viewport measurements",
         "tap": "perform a native screen tap on a CSS selector or normalized panel coordinates",
         "swipe": "swipe one finger across the foreground test tab",
+        "pinch": "move two fingers together or apart on the page or a CSS target",
     }.items():
         cmd = commands.add_parser(action, help=description)
         cmd.add_argument("url", type=parse_url)
-        if action in ("viewport", "keyboard", "record", "swipe"):
+        if action in ("viewport", "keyboard", "record", "swipe", "pinch"):
             cmd.add_argument("--watch", action="append", default=[], metavar="CSS")
         if action == "record":
             cmd.add_argument("--out", type=Path, required=True, metavar="NEW_DIR")
@@ -92,7 +93,7 @@ def arguments():
                              help="save the full PNG and a smaller FILE.preview.jpg alongside it")
             cmd.add_argument("--image", choices=("device", "page"), default="device",
                              help="device includes system UI; page crops WebKit content to the visual viewport")
-        if action in ("tap", "swipe"):
+        if action in ("tap", "swipe", "pinch"):
             cmd.add_argument("--selector", metavar="CSS", help="unique CSS selector in the visible document")
         if action == "tap":
             cmd.add_argument("x", nargs="?", type=float, help="0..1 in the panel's native orientation")
@@ -102,9 +103,20 @@ def arguments():
                              help="finger movement on the screen as held (up scrolls down the page)")
             cmd.add_argument("--points", nargs=4, type=float, metavar=("X1", "Y1", "X2", "Y2"),
                              help="custom start and end, fractions of the whole screen from top left")
+        if action == "pinch":
+            cmd.add_argument("direction", choices=("in", "out"), help="in brings fingers together, out spreads them")
+            cmd.add_argument("--factor", type=float, default=2, help="ratio of wide to narrow finger spacing (default: 2)")
+            cmd.add_argument("--axis", choices=("auto", "horizontal", "vertical"), default="auto",
+                             help="axis of finger travel (auto prefers the longer visible dimension)")
+        if action in ("swipe", "pinch"):
             cmd.add_argument("--duration", type=float, default=.3, metavar="SECONDS",
                              help="drag time in seconds (default: 0.3, maximum: 12)")
     args = parser.parse_args()
+    if args.action == "pinch":
+        if not math.isfinite(args.factor) or args.factor <= 1:
+            parser.error("--factor must be finite and greater than 1")
+        if args.selector is not None and not args.selector.strip():
+            parser.error("--selector requires a nonempty CSS selector")
     if args.action == "swipe":
         if args.selector is not None and (not args.direction or args.points or not args.selector.strip()):
             parser.error("use --selector CSS with one swipe direction")
@@ -112,8 +124,8 @@ def arguments():
             parser.error("swipe requires a direction or --points X1 Y1 X2 Y2")
         if args.points and (not all(0 <= n <= 1 for n in args.points) or args.points[:2] == args.points[2:]):
             parser.error("--points requires distinct start and end points with coordinates in [0, 1]")
-        if not 0 < args.duration <= 12:
-            parser.error("--duration must be greater than zero and at most 12 seconds")
+    if args.action in ("swipe", "pinch") and not 0 < args.duration <= 12:
+        parser.error("--duration must be greater than zero and at most 12 seconds")
     if args.action == "tap":
         if args.selector is not None:
             if not args.selector.strip() or args.x is not None or args.y is not None:
@@ -356,7 +368,7 @@ async def run(args):
     udid = devices[0].serial
     async with await create_using_usbmux(serial=udid, connection_type="USB", pair_timeout=12) as device:
         developer = await device.get_developer_mode_status()
-        needs_native = args.action in ("record", "tap", "swipe") or (getattr(args, "out", None) and args.image == "device")
+        needs_native = args.action in ("record", "tap", "swipe", "pinch") or (getattr(args, "out", None) and args.image == "device")
         if needs_native and not developer:
             raise ValueError("Developer Mode is off. Enable it for native input or full device PNGs. "
                              "Use --image page for a WebKit-only PNG.")
@@ -382,10 +394,11 @@ async def run(args):
                 async def measure():
                     return await evaluate(target, measurement)
 
-                if args.action == "swipe":
-                    if args.selector is not None:
+                if args.action in ("swipe", "pinch"):
+                    if args.action == "pinch" or args.selector is not None:
                         gesture = await selector_gesture(udid, args.url, args.selector, evaluate_phase,
-                                                         direction=args.direction, duration=args.duration, measure=measure)
+                                                         direction=args.direction, duration=args.duration, measure=measure,
+                                                         factor=getattr(args, "factor", None), axis=getattr(args, "axis", None))
                         return {**result, **await observe_after(gesture, measure)}
                     points = args.points or SWIPE_PATHS[args.direction]
                     return {**result, **await swipe(udid, points, args.duration, measure)}

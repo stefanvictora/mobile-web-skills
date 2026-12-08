@@ -1,6 +1,6 @@
 # Test web apps on iPhone and iPad with Codex
 
-The `mobile-safari-testing` skill lets a Codex agent test a web app in Safari on a USB-connected iPhone or iPad. The agent can open a page, tap a field or swipe a carousel using a CSS selector, measure the visual viewport with the keyboard open, and capture a screenshot of the whole display.
+The `mobile-safari-testing` skill lets a Codex agent test a web app in Safari on a USB-connected iPhone or iPad. The agent can tap a field, swipe a carousel or pinch a map using a CSS selector, measure the visual viewport with the keyboard open, and capture a screenshot of the whole display.
 
 ## Run from the repository
 
@@ -18,10 +18,11 @@ To inspect an animation, use `record` to capture a short device video, a sheet o
 
 ## Tests
 
-The first command runs the offline tests. The device tests use dedicated Safari tabs to verify selector taps, trusted swipe input, and movement inside a scrollable container.
+The first command runs the offline tests. The device tests use dedicated Safari tabs to verify selector taps, native scrolling, two-finger page zoom and application-handled pinches.
 
 ```powershell
 uv run --python 3.14 --with pymobiledevice3==11.72.0 --with av==19.0.2 python -m unittest discover -s tests
 uv run --python 3.14 --with pymobiledevice3==11.72.0 python tests/device_selector_tap.py
 uv run --python 3.14 --with pymobiledevice3==11.72.0 python tests/device_swipe.py
+uv run --python 3.14 --with pymobiledevice3==11.72.0 python tests/device_pinch.py
 ```

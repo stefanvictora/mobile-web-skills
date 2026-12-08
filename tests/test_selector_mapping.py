@@ -5,7 +5,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mobile-safari-testing" / "scripts"))
-from selector_tap import COLORS, TapError, locate_marker, panel_point
+from selector_tap import COLORS, TapError, locate_marker, panel_point, pinch_paths
 
 
 class SelectorMappingTests(unittest.TestCase):
@@ -42,6 +42,14 @@ class SelectorMappingTests(unittest.TestCase):
             with self.assertRaises(TapError) as failure:
                 locate_marker(image)
             self.assertEqual(failure.exception.details["markers"], count)
+
+    def test_pinch_interpolates_both_fingers_after_panel_rotation(self):
+        first, last = (.75, .125), (.25, .875)
+        narrow_first, narrow_last = (.5625, .40625), (.4375, .59375)
+        self.assertEqual(pinch_paths(first, last, "out", 4),
+                         ((*narrow_first, *first), (*narrow_last, *last)))
+        self.assertEqual(pinch_paths(first, last, "in", 4),
+                         ((*first, *narrow_first), (*last, *narrow_last)))
 
 
 if __name__ == "__main__":

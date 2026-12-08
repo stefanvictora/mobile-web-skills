@@ -1,4 +1,4 @@
-function selectorGesture(url, selector, key, action, colors, direction) {
+function selectorGesture(url, selector, key, action, colors, direction, factor, axis) {
   const state = window[key];
   if (action === 'cleanup') {
     state?.cleanup();
@@ -10,7 +10,7 @@ function selectorGesture(url, selector, key, action, colors, direction) {
   if (action === 'receipt') return state?.receipt ?? null;
 
   let matches;
-  try { matches = document.querySelectorAll(selector); }
+  try { matches = selector === null ? [document.documentElement] : document.querySelectorAll(selector); }
   catch { return fail('invalid_selector', 'Invalid CSS selector.'); }
   if (matches.length !== 1)
     return fail('selector_count', 'Expected exactly one matching element.', {count: matches.length});
@@ -22,6 +22,8 @@ function selectorGesture(url, selector, key, action, colors, direction) {
   const hit = (x, y) => document.elementFromPoint(x, y);
   const identify = node => node ? node.localName + (node.id ? '#' + node.id : '') : null;
   const viewport = window.visualViewport;
+  const pinch = direction === 'in' || direction === 'out';
+  const startEvent = pinch ? 'touchstart' : 'pointerdown';
   const geometry = () => [viewport.width, viewport.height, viewport.pageLeft, viewport.pageTop,
     viewport.offsetLeft, viewport.offsetTop, viewport.scale, screen.orientation.angle];
 
@@ -43,7 +45,7 @@ function selectorGesture(url, selector, key, action, colors, direction) {
     }
     if (!state.path.every(hittable))
       return fail('target_moved', 'The selected gesture is no longer hittable.', {blocker});
-    window.addEventListener('pointerdown', state.observe, {capture: true, passive: true});
+    window.addEventListener(startEvent, state.observe, {capture: true, passive: true});
     return {ready: true};
   }
 
@@ -52,7 +54,10 @@ function selectorGesture(url, selector, key, action, colors, direction) {
     right: Math.min(rect.right, viewport.offsetLeft + viewport.width),
     bottom: Math.min(rect.bottom, viewport.offsetTop + viewport.height),
   })).filter(r => r.right > r.left && r.bottom > r.top);
-  let rects = visibleRects();
+  let rects = selector === null ? [{
+    left: viewport.offsetLeft, top: viewport.offsetTop,
+    right: viewport.offsetLeft + viewport.width, bottom: viewport.offsetTop + viewport.height,
+  }] : visibleRects();
   if (!rects.length) {
     el.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
     rects = visibleRects();
@@ -61,22 +66,34 @@ function selectorGesture(url, selector, key, action, colors, direction) {
   function* candidates(rect) {
     const point = (fx, fy) => ({x: rect.left + fx * (rect.right - rect.left),
                                 y: rect.top + fy * (rect.bottom - rect.top)});
-    if (direction) {
-      const horizontal = direction === 'left' || direction === 'right';
-      for (const [low, high] of [[.15, .85], [.1, .45], [.55, .9]]) {
-        for (const lane of [.5, .25, .75]) {
-          const path = [0, .25, .5, .75, 1].map(t => {
-            const axis = low + (high - low) * t;
-            return horizontal ? point(axis, lane) : point(lane, axis);
-          });
-          // Leave enough physical space for the two distinct calibration markers.
-          if (Math.hypot(path[4].x - path[0].x, path[4].y - path[0].y) * viewport.scale >= 18)
-            yield direction === 'left' || direction === 'up' ? path.reverse() : path;
-        }
-      }
-    } else {
+    if (!direction) {
       for (const fy of [.5, .2, .8, .05, .95])
         for (const fx of [.5, .2, .8, .05, .95]) yield [point(fx, fy)];
+      return;
+    }
+
+    const width = rect.right - rect.left, height = rect.bottom - rect.top;
+    const swipeAxis = direction === 'left' || direction === 'right' ? 'horizontal' : 'vertical';
+    let axes = [pinch ? axis : swipeAxis];
+    if (axis === 'auto') axes = width >= height ? ['horizontal', 'vertical'] : ['vertical', 'horizontal'];
+    let samples = [0, .25, .5, .75, 1];
+    if (pinch) {
+      const inset = (1 - 1 / factor) / 2;
+      samples = [0, inset / 2, inset, .5, 1 - inset, 1 - inset / 2, 1];
+    }
+    for (const candidateAxis of axes) {
+      const horizontal = candidateAxis === 'horizontal';
+      for (const [low, high] of [[.15, .85], [.1, .45], [.55, .9]]) {
+        // Keep the calibration markers and the closest pair of contacts distinguishable.
+        if ((high - low) * (horizontal ? width : height) * viewport.scale / (factor ?? 1) < 18) continue;
+        for (const lane of [.5, .25, .75]) {
+          const path = samples.map(t => {
+            const along = low + (high - low) * t;
+            return horizontal ? point(along, lane) : point(lane, along);
+          });
+          yield direction === 'left' || direction === 'up' ? path.reverse() : path;
+        }
+      }
     }
   }
   let path;
@@ -85,8 +102,11 @@ function selectorGesture(url, selector, key, action, colors, direction) {
       if (candidate.every(hittable)) { path = candidate; break; }
     if (path) break;
   }
-  if (!path) return fail(blocker ? 'target_obscured' : 'target_unavailable',
-    'No usable gesture fits the visible target.', {blocker});
+  if (!path) {
+    if (pinch && !blocker)
+      return fail('target_unavailable', 'No pinch fits. Use a smaller factor or a larger visible target.');
+    return fail(blocker ? 'target_obscured' : 'target_unavailable', 'No usable gesture fits the visible target.', {blocker});
+  }
 
   function placeMarker(point, palette) {
     const marker = document.createElement('canvas');
@@ -110,7 +130,14 @@ function selectorGesture(url, selector, key, action, colors, direction) {
   const session = {
     path, el, markers: [], geometry: JSON.stringify(geometry()), receipt: null,
     observe(event) {
-      if (!session.receipt && event.isTrusted && event.pointerType === 'touch') {
+      if (session.receipt || !event.isTrusted) return;
+      if (pinch && event.touches.length === 2) {
+        const contacts = Array.from(event.touches, touch => ({
+          target: identify(touch.target), hitTarget: el.contains(touch.target), id: touch.identifier,
+          clientX: touch.clientX, clientY: touch.clientY,
+        }));
+        session.receipt = {event: event.type, trusted: true, contacts, hitTarget: contacts.every(c => c.hitTarget)};
+      } else if (!pinch && event.pointerType === 'touch') {
         session.receipt = {event: event.type, trusted: true, pointerType: event.pointerType,
           hitTarget: event.composedPath().includes(el), target: identify(event.target),
           clientX: event.clientX, clientY: event.clientY};
@@ -118,7 +145,7 @@ function selectorGesture(url, selector, key, action, colors, direction) {
     },
     cleanup() {
       for (const {marker} of session.markers) marker.remove();
-      window.removeEventListener('pointerdown', session.observe, true);
+      window.removeEventListener(startEvent, session.observe, true);
       clearTimeout(session.timer);
       delete window[key];
     },
@@ -131,6 +158,8 @@ function selectorGesture(url, selector, key, action, colors, direction) {
   if (direction) {
     const end = path.at(-1);
     placeMarker(end, colors.with(4, '#00ff00'));
+    if (pinch) return {axis: start.x === end.x ? 'vertical' : 'horizontal',
+      clientSpan: [[start.x, start.y], [end.x, end.y]]};
     result.clientEndPoint = [end.x, end.y];
   }
   return result;

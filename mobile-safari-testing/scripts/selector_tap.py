@@ -83,7 +83,17 @@ async def tap_selector(udid, url, selector, evaluate_phase, *, rsd=None, on_disp
     return await selector_gesture(udid, url, selector, evaluate_phase, rsd=rsd, on_dispatch=on_dispatch)
 
 
-async def selector_gesture(udid, url, selector, evaluate_phase, *, direction=None, duration=.3,
+def pinch_paths(first, last, direction, factor):
+    """Interpolate both contacts on the calibrated line, around its fixed midpoint."""
+    inset = (1 - 1 / factor) / 2
+    near_first = [a + inset * (b - a) for a, b in zip(first, last)]
+    near_last = [b - inset * (b - a) for a, b in zip(first, last)]
+    if direction == "out":
+        return (*near_first, *first), (*near_last, *last)
+    return (*first, *near_first), (*last, *near_last)
+
+
+async def selector_gesture(udid, url, selector, evaluate_phase, *, direction=None, duration=.3, factor=None, axis=None,
                            measure=None, rsd=None, on_dispatch=None):
     from pymobiledevice3.remote.core_device.device_info import DeviceInfoService, select_display
     from pymobiledevice3.remote.core_device.hid_service import IndigoHIDService
@@ -91,9 +101,10 @@ async def selector_gesture(udid, url, selector, evaluate_phase, *, direction=Non
     from pymobiledevice3.remote.userspace_tunnel import UserspaceRsdTunnel
 
     key = "__iphone_gesture_" + uuid.uuid4().hex
+    gesture = "pinch" if factor is not None else ("swipe" if direction else "tap")
 
     async def phase(action):
-        value = await evaluate_phase(SCRIPT, url, selector, key, action, COLORS, direction)
+        value = await evaluate_phase(SCRIPT, url, selector, key, action, COLORS, direction, factor, axis)
         if isinstance(value, dict) and "error" in value:
             raise TapError(**value)
         return value
@@ -113,10 +124,13 @@ async def selector_gesture(udid, url, selector, evaluate_phase, *, direction=Non
                         end = await asyncio.to_thread(panel_point, image, display, endpoint=True)
                 result = {"selector": selector, **prepared}
                 if direction:
-                    result.update(input="native-panel-swipe", direction=direction, duration=duration,
+                    result.update(input=f"native-panel-{gesture}", direction=direction, duration=duration,
                                   orientation=display["currentOrientation"], before=await measure())
                 else:
                     result.update(input="native-panel-tap", point=point)
+                if gesture == "pinch":
+                    first, second = pinch_paths(point, end, direction, factor)
+                    result["factor"] = factor
                 latest = select_display(await info.get_display_info())
                 if any(display.get(k) != latest.get(k) for k in ("displayId", "currentOrientation", "nativeSize")):
                     raise TapError("display_changed", "Display changed during calibration.")
@@ -124,7 +138,9 @@ async def selector_gesture(udid, url, selector, evaluate_phase, *, direction=Non
                 if on_dispatch is not None:
                     on_dispatch()
                 dispatched = None  # The device may receive the command even if this await fails.
-                if direction:
+                if gesture == "pinch":
+                    await hid.drag(*first, second=second, duration=duration)
+                elif direction:
                     await hid.drag(*point, *end, duration=duration)
                 else:
                     await hid.tap(*point)
@@ -142,7 +158,6 @@ async def selector_gesture(udid, url, selector, evaluate_phase, *, direction=Non
         if isinstance(exc, TapError):
             exc.details["dispatched"] = dispatched
             raise
-        gesture = "swipe" if direction else "tap"
         raise TapError(f"{gesture}_failed" if dispatched is False else "unconfirmed",
                        str(exc) or "The operation timed out.", dispatched=dispatched) from exc
     finally:
