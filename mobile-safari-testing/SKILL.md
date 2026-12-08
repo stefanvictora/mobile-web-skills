@@ -1,6 +1,6 @@
 ---
 name: mobile-safari-testing
-description: Test web apps in Safari on a USB-connected iPhone or iPad. Check keyboard layout, visual viewport changes, and native touch targets with device screenshots. Record UI transitions or review existing screen recordings offline.
+description: Test web apps in Safari on a USB-connected iPhone or iPad. Exercise native taps and swipes, check keyboard layout and visual viewport changes, and capture device screenshots. Record UI transitions or review existing screen recordings offline.
 ---
 
 # Test a web app in iOS Safari
@@ -52,6 +52,21 @@ The CLI samples points on the visible target and briefly displays a marker to ma
 
 For a point inside a canvas or another target without its own DOM element, use `tap $url $x $y`. Derive the coordinates from a current device screenshot as fractions of the panel in its native orientation, accounting for rotation.
 
+## Test a native swipe
+
+Use `swipe $url up|down|left|right` in the visible test tab. Directions describe the finger on the screen as held. Use `up` to scroll further down a page. For a carousel or nested scroller, pass a unique CSS selector for its container. The CLI finds a hittable path inside it and reports whether a trusted touch started on the target or a descendant.
+
+```powershell
+uv run --python 3.14 --script $cli swipe $url up
+uv run --python 3.14 --script $cli swipe $url left --selector '#carousel' --watch '#carousel .slide:first-child'
+```
+
+With a selector, check `receipt.hitTarget` for the start of the gesture and the watched slide for its effect. A `selector_count` error includes the number of matches. A `target_obscured` error identifies the blocker. If either reports `dispatched: false`, adjust the selector or clear the obstruction before retrying.
+
+For a custom path inside a canvas, `swipe $url --points 0.8 0.7 0.2 0.7 --duration 0.4` moves left at 70% of the screen height. Values are start X/Y and end X/Y, from 0 to 1 across the whole screen as held, measured from the top left. Duration is in seconds.
+
+Check the effect in the JSON. Compare `before.scroll.y` and `after.scroll.y` for page scrolling, or a watched child's `x` or `y` in `before.elements` and `after.elements` for a scrollable container. `dispatched` confirms device input. If the gesture navigates, or an animation is still running, inspect the resulting tab or take a screenshot before repeating it.
+
 ## Record a keyboard transition
 
 On iOS 27+, open the test tab and record the action that triggers the transition. Use a new output directory for each run. Here `#composer` opens the keyboard and `.composer-bar` is the element whose position matters.
@@ -77,4 +92,4 @@ uv run --python 3.14 --script $cli review ./recording.mov --start 1.2 --seconds 
 
 - **USB and Web Inspector.** Unlock the device, trust the PC and enable **Settings → Apps → Safari → Advanced → Web Inspector**. If several devices are connected, list them with `uvx --from pymobiledevice3==11.72.0 pymobiledevice3 usbmux list`, then pass `--udid ID` before the subcommand.
 - **Safari tab.** To open a new tab, start with an ordinary webpage loaded in Safari. `open` preserves that page. Measurements require the exact visible URL, including path, query and fragment. After a redirect, use the final URL.
-- **Developer Mode.** Full-device images and native taps require Developer Mode and a mounted developer image. Confirm Developer Mode on the device after its restart. For initial setup or after a reboot, mount the image with `uvx --from pymobiledevice3==11.72.0 pymobiledevice3 mounter auto-mount`.
+- **Developer Mode.** Full-device images, native taps and swipes require Developer Mode and a mounted developer image. Confirm Developer Mode on the device after its restart. For initial setup or after a reboot, mount the image with `uvx --from pymobiledevice3==11.72.0 pymobiledevice3 mounter auto-mount`.

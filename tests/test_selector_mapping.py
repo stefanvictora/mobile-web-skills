@@ -18,14 +18,19 @@ class SelectorMappingTests(unittest.TestCase):
 
     def test_native_panel_is_independent_of_screenshot_rotation(self):
         native_point = (35.5 / 100, 79.5 / 200)
+        endpoint = self.marker.copy()
+        ImageDraw.Draw(endpoint).rectangle((5, 5, 9, 9), fill="#00ff00")
         for angle in (0, 90, 180, 270):
             display = {"currentOrientation": f"rot{angle}", "nativeSize": [100, 200], "primary": True}
             panel = Image.new("RGB", (100, 200), "white")
             panel.paste(self.marker.rotate(angle), (28, 72))
+            panel.paste(endpoint.rotate(angle), (58, 112))
             for screenshot_angle in (0, 90, 180, 270):
                 with self.subTest(angle=angle, screenshot_angle=screenshot_angle):
                     image = panel.rotate(screenshot_angle, expand=True)
                     for actual, expected in zip(panel_point(image, display), native_point):
+                        self.assertAlmostEqual(actual, expected)
+                    for actual, expected in zip(panel_point(image, display, endpoint=True), (.655, .5975)):
                         self.assertAlmostEqual(actual, expected)
 
     def test_refuses_absent_and_ambiguous_marker(self):

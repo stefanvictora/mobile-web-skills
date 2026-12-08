@@ -30,11 +30,11 @@ OBSERVE = """() => ({focus:document.activeElement.id, height:visualViewport.heig
     touches:window.probeTouches, markers:document.querySelectorAll('canvas[popover]').length})"""
 
 
-async def inspect(js):
+async def inspect(js, url=URL):
     async with await iphone.create_using_usbmux(connection_type="USB") as device:
         async with iphone.closing_service(iphone.WebinspectorService(device)) as inspector:
             await inspector.connect()
-            page = await iphone.get_tab(inspector, URL, False)
+            page = await iphone.get_tab(inspector, url, False)
             async with iphone.attached(inspector, page) as target:
                 return await iphone.evaluate(target, iphone.expression(js))
 

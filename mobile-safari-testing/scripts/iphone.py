@@ -25,7 +25,8 @@ from pymobiledevice3.services.web_protocol.cdp_target import CdpTarget
 from pymobiledevice3.services.web_protocol.session_protocol import SessionProtocol
 from pymobiledevice3.services.webinspector import SAFARI, WebinspectorService, WirTypes
 from pymobiledevice3.usbmux import list_devices
-from selector_tap import TapError, tap_selector
+from selector_tap import TapError, selector_gesture, tap_selector
+from swipe import PATHS as SWIPE_PATHS, observe_after, swipe
 
 
 MEASURE = Path(__file__).with_name("measure.js").read_text(encoding="utf-8")
@@ -74,10 +75,11 @@ def arguments():
         "screenshot": "capture the foreground test URL",
         "record": "record a short device video with a frame sheet and viewport measurements",
         "tap": "perform a native screen tap on a CSS selector or normalized panel coordinates",
+        "swipe": "swipe one finger across the foreground test tab",
     }.items():
         cmd = commands.add_parser(action, help=description)
         cmd.add_argument("url", type=parse_url)
-        if action in ("viewport", "keyboard", "record"):
+        if action in ("viewport", "keyboard", "record", "swipe"):
             cmd.add_argument("--watch", action="append", default=[], metavar="CSS")
         if action == "record":
             cmd.add_argument("--out", type=Path, required=True, metavar="NEW_DIR")
@@ -90,11 +92,28 @@ def arguments():
                              help="save the full PNG and a smaller FILE.preview.jpg alongside it")
             cmd.add_argument("--image", choices=("device", "page"), default="device",
                              help="device includes system UI; page crops WebKit content to the visual viewport")
-        if action == "tap":
+        if action in ("tap", "swipe"):
             cmd.add_argument("--selector", metavar="CSS", help="unique CSS selector in the visible document")
+        if action == "tap":
             cmd.add_argument("x", nargs="?", type=float, help="0..1 in the panel's native orientation")
             cmd.add_argument("y", nargs="?", type=float)
+        if action == "swipe":
+            cmd.add_argument("direction", nargs="?", choices=SWIPE_PATHS,
+                             help="finger movement on the screen as held (up scrolls down the page)")
+            cmd.add_argument("--points", nargs=4, type=float, metavar=("X1", "Y1", "X2", "Y2"),
+                             help="custom start and end, fractions of the whole screen from top left")
+            cmd.add_argument("--duration", type=float, default=.3, metavar="SECONDS",
+                             help="drag time in seconds (default: 0.3, maximum: 12)")
     args = parser.parse_args()
+    if args.action == "swipe":
+        if args.selector is not None and (not args.direction or args.points or not args.selector.strip()):
+            parser.error("use --selector CSS with one swipe direction")
+        if bool(args.direction) == bool(args.points):
+            parser.error("swipe requires a direction or --points X1 Y1 X2 Y2")
+        if args.points and (not all(0 <= n <= 1 for n in args.points) or args.points[:2] == args.points[2:]):
+            parser.error("--points requires distinct start and end points with coordinates in [0, 1]")
+        if not 0 < args.duration <= 12:
+            parser.error("--duration must be greater than zero and at most 12 seconds")
     if args.action == "tap":
         if args.selector is not None:
             if not args.selector.strip() or args.x is not None or args.y is not None:
@@ -337,7 +356,7 @@ async def run(args):
     udid = devices[0].serial
     async with await create_using_usbmux(serial=udid, connection_type="USB", pair_timeout=12) as device:
         developer = await device.get_developer_mode_status()
-        needs_native = args.action in ("record", "tap") or (getattr(args, "out", None) and args.image == "device")
+        needs_native = args.action in ("record", "tap", "swipe") or (getattr(args, "out", None) and args.image == "device")
         if needs_native and not developer:
             raise ValueError("Developer Mode is off. Enable it for native input or full device PNGs. "
                              "Use --image page for a WebKit-only PNG.")
@@ -355,16 +374,27 @@ async def run(args):
                 if args.action == "keyboard":
                     selectors = list(dict.fromkeys([args.field, *selectors]))
                 measurement = expression(MEASURE, args.url, selectors)
-                metrics = await evaluate(target, measurement)
-                if not metrics["visible"]:
-                    raise ValueError("Bring the test tab to the foreground in Safari.")
                 result = {"url": args.url, "ios": device.product_version}
+
                 async def evaluate_phase(script, *values):
                     return await evaluate(target, expression(script, *values))
+
+                async def measure():
+                    return await evaluate(target, measurement)
+
+                if args.action == "swipe":
+                    if args.selector is not None:
+                        gesture = await selector_gesture(udid, args.url, args.selector, evaluate_phase,
+                                                         direction=args.direction, duration=args.duration, measure=measure)
+                        return {**result, **await observe_after(gesture, measure)}
+                    points = args.points or SWIPE_PATHS[args.direction]
+                    return {**result, **await swipe(udid, points, args.duration, measure)}
+                metrics = await measure()
+                if not metrics["visible"]:
+                    raise ValueError("Bring the test tab to the foreground in Safari.")
                 if args.action == "record":
                     from screen_record import record
-                    return await record(args, udid, device.product_version,
-                                        lambda: evaluate(target, measurement), evaluate_phase)
+                    return await record(args, udid, device.product_version, measure, evaluate_phase)
                 if args.action == "tap":
                     if args.selector is not None:
                         return {**result, **await tap_selector(udid, args.url, args.selector, evaluate_phase)}
@@ -373,11 +403,11 @@ async def run(args):
                 if args.action == "keyboard":
                     await evaluate(target, expression(FIELD, args.url, args.field, "prepare"))
                     await asyncio.sleep(0.8)
-                    before = await evaluate(target, measurement)
+                    before = await measure()
                     if not await evaluate(target, expression(FIELD, args.url, args.field, "focus"), True):
                         raise ValueError("Safari did not focus the field.")
                     await asyncio.sleep(1.2)
-                    metrics = await evaluate(target, measurement)
+                    metrics = await measure()
                     delta = metrics["visual"]["height"] - before["visual"]["height"]
                     result.update(input="webkit-focus", before=before, visualHeightDelta=delta,
                                   viewportShrank=delta < 0)

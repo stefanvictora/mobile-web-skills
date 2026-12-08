@@ -1,4 +1,4 @@
-"""Locate the Safari calibration marker and deliver one native touch on the paired device."""
+"""Map Safari gesture markers to the device panel and confirm the native touch target."""
 
 import asyncio
 import io
@@ -23,7 +23,7 @@ class TapError(Exception):
         self.details = dict(error=error, message=message, dispatched=dispatched, **details)
 
 
-def locate_marker(image):
+def locate_marker(image, *, endpoint=False):
     rgb = image.convert("RGB")
     if profile := image.info.get("icc_profile"):
         rgb = ImageCms.profileToProfile(rgb, ImageCms.ImageCmsProfile(io.BytesIO(profile)),
@@ -32,7 +32,8 @@ def locate_marker(image):
     r, g, b = rgb.split()
     high = [255 if v >= 210 else 0 for v in range(256)]
     low = [255 if v <= 70 else 0 for v in range(256)]
-    mask = ImageChops.darker(ImageChops.darker(r.point(high), b.point(high)), g.point(low)).tobytes()
+    rb, green = (low, high) if endpoint else (high, low)
+    mask = ImageChops.darker(ImageChops.darker(r.point(rb), b.point(rb)), g.point(green)).tobytes()
     candidates = set()
     for y in range(1, height - 1, 2):
         for run in re.finditer(b"\xff{3,}", mask[y * width:(y + 1) * width]):
@@ -60,8 +61,8 @@ def locate_marker(image):
     return candidates.pop()
 
 
-def panel_point(image, display):
-    x, y, image_turns = locate_marker(image)
+def panel_point(image, display, *, endpoint=False):
+    x, y, image_turns = locate_marker(image, endpoint=endpoint)
     orientation = display.get("currentOrientation")
     rotations = {"rot0": 0, "rot90": 1, "rot180": 2, "rot270": 3}
     if orientation not in rotations or not display.get("primary"):
@@ -79,15 +80,20 @@ def panel_point(image, display):
 
 
 async def tap_selector(udid, url, selector, evaluate_phase, *, rsd=None, on_dispatch=None):
+    return await selector_gesture(udid, url, selector, evaluate_phase, rsd=rsd, on_dispatch=on_dispatch)
+
+
+async def selector_gesture(udid, url, selector, evaluate_phase, *, direction=None, duration=.3,
+                           measure=None, rsd=None, on_dispatch=None):
     from pymobiledevice3.remote.core_device.device_info import DeviceInfoService, select_display
     from pymobiledevice3.remote.core_device.hid_service import IndigoHIDService
     from pymobiledevice3.remote.core_device.screen_capture_service import ScreenCaptureService
     from pymobiledevice3.remote.userspace_tunnel import UserspaceRsdTunnel
 
-    key = "__iphone_tap_" + uuid.uuid4().hex
+    key = "__iphone_gesture_" + uuid.uuid4().hex
 
     async def phase(action):
-        value = await evaluate_phase(SCRIPT, url, selector, key, action, COLORS)
+        value = await evaluate_phase(SCRIPT, url, selector, key, action, COLORS, direction)
         if isinstance(value, dict) and "error" in value:
             raise TapError(**value)
         return value
@@ -103,6 +109,14 @@ async def tap_selector(udid, url, selector, evaluate_phase, *, rsd=None, on_disp
                 reply = await capture.capture_screenshot(display.get("uniqueId"))
                 with Image.open(io.BytesIO(reply["image"])) as image:
                     point = await asyncio.to_thread(panel_point, image, display)
+                    if direction:
+                        end = await asyncio.to_thread(panel_point, image, display, endpoint=True)
+                result = {"selector": selector, **prepared}
+                if direction:
+                    result.update(input="native-panel-swipe", direction=direction, duration=duration,
+                                  orientation=display["currentOrientation"], before=await measure())
+                else:
+                    result.update(input="native-panel-tap", point=point)
                 latest = select_display(await info.get_display_info())
                 if any(display.get(k) != latest.get(k) for k in ("displayId", "currentOrientation", "nativeSize")):
                     raise TapError("display_changed", "Display changed during calibration.")
@@ -110,7 +124,10 @@ async def tap_selector(udid, url, selector, evaluate_phase, *, rsd=None, on_disp
                 if on_dispatch is not None:
                     on_dispatch()
                 dispatched = None  # The device may receive the command even if this await fails.
-                await hid.tap(*point)
+                if direction:
+                    await hid.drag(*point, *end, duration=duration)
+                else:
+                    await hid.tap(*point)
                 dispatched = True
                 for _ in range(10):
                     receipt = await phase("receipt")
@@ -118,15 +135,15 @@ async def tap_selector(udid, url, selector, evaluate_phase, *, rsd=None, on_disp
                         if not receipt["hitTarget"]:
                             raise TapError("wrong_target", "Safari observed a touch on another element.",
                                            dispatched=True, receipt=receipt)
-                        return {"input": "native-panel-tap", "selector": selector, "point": point,
-                                **prepared, "dispatched": True, "receipt": receipt}
+                        return {**result, "dispatched": True, "receipt": receipt}
                     await asyncio.sleep(.075)
                 raise TapError("unconfirmed", "Safari did not confirm the touch.", dispatched=True)
     except (Exception, asyncio.CancelledError) as exc:
         if isinstance(exc, TapError):
             exc.details["dispatched"] = dispatched
             raise
-        raise TapError("tap_failed" if dispatched is False else "unconfirmed",
+        gesture = "swipe" if direction else "tap"
+        raise TapError(f"{gesture}_failed" if dispatched is False else "unconfirmed",
                        str(exc) or "The operation timed out.", dispatched=dispatched) from exc
     finally:
         with suppress(Exception):

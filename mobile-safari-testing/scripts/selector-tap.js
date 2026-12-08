@@ -1,4 +1,4 @@
-function selectorTap(url, selector, key, action, colors) {
+function selectorGesture(url, selector, key, action, colors, direction) {
   const state = window[key];
   if (action === 'cleanup') {
     state?.cleanup();
@@ -25,17 +25,24 @@ function selectorTap(url, selector, key, action, colors) {
   const geometry = () => [viewport.width, viewport.height, viewport.pageLeft, viewport.pageTop,
     viewport.offsetLeft, viewport.offsetTop, viewport.scale, screen.orientation.angle];
 
+  let blocker;
+  const hittable = ({x, y}) => {
+    const top = hit(x, y);
+    if (el.contains(top)) return true;
+    blocker ??= identify(top);
+    return false;
+  };
   if (action === 'arm') {
     if (!state || state.el !== el || JSON.stringify(geometry()) !== state.geometry)
       return fail('target_moved', 'The document or viewport changed during calibration.');
-    const {x, y, marker} = state;
-    const rect = marker.getBoundingClientRect();
-    if (Math.abs(rect.x + rect.width / 2 - x) > 0.6 || Math.abs(rect.y + rect.height / 2 - y) > 0.6)
-      return fail('target_moved', 'The calibration marker moved.');
-    marker.remove();
-    const top = hit(x, y);
-    if (!el.contains(top))
-      return fail('target_moved', 'The selected point is no longer hittable.', {blocker: identify(top)});
+    for (const {marker, x, y} of state.markers) {
+      const rect = marker.getBoundingClientRect();
+      if (Math.abs(rect.x + rect.width / 2 - x) > 0.6 || Math.abs(rect.y + rect.height / 2 - y) > 0.6)
+        return fail('target_moved', 'A calibration marker moved.');
+      marker.remove();
+    }
+    if (!state.path.every(hittable))
+      return fail('target_moved', 'The selected gesture is no longer hittable.', {blocker});
     window.addEventListener('pointerdown', state.observe, {capture: true, passive: true});
     return {ready: true};
   }
@@ -51,37 +58,57 @@ function selectorTap(url, selector, key, action, colors) {
     rects = visibleRects();
   }
   if (!rects.length) return fail('outside_viewport', 'No target rectangle in the visual viewport.');
-  let blocker;
-  let point;
-  for (const rect of rects) {
-    for (const fy of [0.5, 0.2, 0.8, 0.05, 0.95]) {
-      for (const fx of [0.5, 0.2, 0.8, 0.05, 0.95]) {
-        const x = rect.left + fx * (rect.right - rect.left);
-        const y = rect.top + fy * (rect.bottom - rect.top);
-        const top = hit(x, y);
-        if (el.contains(top)) { point = {x, y}; break; }
-        blocker ??= identify(top);
+  function* candidates(rect) {
+    const point = (fx, fy) => ({x: rect.left + fx * (rect.right - rect.left),
+                                y: rect.top + fy * (rect.bottom - rect.top)});
+    if (direction) {
+      const horizontal = direction === 'left' || direction === 'right';
+      for (const [low, high] of [[.15, .85], [.1, .45], [.55, .9]]) {
+        for (const lane of [.5, .25, .75]) {
+          const path = [0, .25, .5, .75, 1].map(t => {
+            const axis = low + (high - low) * t;
+            return horizontal ? point(axis, lane) : point(lane, axis);
+          });
+          // Leave enough physical space for the two distinct calibration markers.
+          if (Math.hypot(path[4].x - path[0].x, path[4].y - path[0].y) * viewport.scale >= 18)
+            yield direction === 'left' || direction === 'up' ? path.reverse() : path;
+        }
       }
-      if (point) break;
+    } else {
+      for (const fy of [.5, .2, .8, .05, .95])
+        for (const fx of [.5, .2, .8, .05, .95]) yield [point(fx, fy)];
     }
-    if (point) break;
   }
-  if (!point) return fail('target_obscured', 'No sampled point hits the selected element.', {blocker});
+  let path;
+  for (const rect of rects) {
+    for (const candidate of candidates(rect))
+      if (candidate.every(hittable)) { path = candidate; break; }
+    if (path) break;
+  }
+  if (!path) return fail(blocker ? 'target_obscured' : 'target_unavailable',
+    'No usable gesture fits the visible target.', {blocker});
 
-  // A non-interactive marker in the top layer maps a real DOM hit to a real screen pixel.
-  const marker = document.createElement('canvas');
-  marker.width = marker.height = 3;
-  const ctx = marker.getContext('2d');
-  colors.forEach((color, i) => { ctx.fillStyle = color; ctx.fillRect(i % 3, Math.floor(i / 3), 1, 1); });
-  marker.setAttribute('popover', 'manual');
-  marker.setAttribute('aria-hidden', 'true');
-  const size = 15 / viewport.scale;
-  const styles = {all: 'initial', display: 'block', position: 'fixed', inset: 'auto', margin: 0,
-    padding: 0, border: 0, width: size + 'px', height: size + 'px', 'image-rendering': 'pixelated',
-    'pointer-events': 'none', left: '0px', top: '0px', 'color-scheme': 'only light'};
-  for (const [name, value] of Object.entries(styles)) marker.style.setProperty(name, value, 'important');
+  function placeMarker(point, palette) {
+    const marker = document.createElement('canvas');
+    session.markers.push({...point, marker});
+    marker.width = marker.height = 3;
+    const ctx = marker.getContext('2d');
+    palette.forEach((color, i) => { ctx.fillStyle = color; ctx.fillRect(i % 3, Math.floor(i / 3), 1, 1); });
+    marker.setAttribute('popover', 'manual');
+    marker.setAttribute('aria-hidden', 'true');
+    const size = 15 / viewport.scale;
+    const styles = {all: 'initial', display: 'block', position: 'fixed', inset: 'auto', margin: 0,
+      padding: 0, border: 0, width: size + 'px', height: size + 'px', 'image-rendering': 'pixelated',
+      'pointer-events': 'none', left: '0px', top: '0px', 'color-scheme': 'only light'};
+    for (const [name, value] of Object.entries(styles)) marker.style.setProperty(name, value, 'important');
+    document.documentElement.append(marker);
+    marker.showPopover();
+    const origin = marker.getBoundingClientRect();
+    marker.style.setProperty('left', (point.x - origin.left - origin.width / 2) + 'px', 'important');
+    marker.style.setProperty('top', (point.y - origin.top - origin.height / 2) + 'px', 'important');
+  }
   const session = {
-    ...point, el, marker, geometry: JSON.stringify(geometry()), receipt: null,
+    path, el, markers: [], geometry: JSON.stringify(geometry()), receipt: null,
     observe(event) {
       if (!session.receipt && event.isTrusted && event.pointerType === 'touch') {
         session.receipt = {event: event.type, trusted: true, pointerType: event.pointerType,
@@ -90,7 +117,7 @@ function selectorTap(url, selector, key, action, colors) {
       }
     },
     cleanup() {
-      marker.remove();
+      for (const {marker} of session.markers) marker.remove();
       window.removeEventListener('pointerdown', session.observe, true);
       clearTimeout(session.timer);
       delete window[key];
@@ -98,10 +125,13 @@ function selectorTap(url, selector, key, action, colors) {
   };
   window[key] = session;
   session.timer = setTimeout(session.cleanup, 60000);
-  document.documentElement.append(marker);
-  marker.showPopover();
-  const origin = marker.getBoundingClientRect();
-  marker.style.setProperty('left', (point.x - origin.left - origin.width / 2) + 'px', 'important');
-  marker.style.setProperty('top', (point.y - origin.top - origin.height / 2) + 'px', 'important');
-  return {clientPoint: [point.x, point.y]};
+  const start = path[0];
+  placeMarker(start, colors);
+  const result = {clientPoint: [start.x, start.y]};
+  if (direction) {
+    const end = path.at(-1);
+    placeMarker(end, colors.with(4, '#00ff00'));
+    result.clientEndPoint = [end.x, end.y];
+  }
+  return result;
 }
