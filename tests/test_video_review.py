@@ -1,19 +1,23 @@
+import asyncio
 import contextlib
 import io
+import json
 import re
 import struct
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import av
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mobile-safari-testing" / "scripts"))
 from iphone import arguments
-from screen_record import CLOCK, VideoCapture, write_mp4
+from screen_record import CLOCK, VideoCapture, record, write_mp4
+from selector_tap import TapError
 from video_review import inspect_clip, review_file, transition_frames
 
 
@@ -42,6 +46,37 @@ def video_packets():
 
 
 class VideoTests(unittest.TestCase):
+    def test_interrupted_stream_publishes_only_a_decodable_prefix(self):
+        packets = list(video_packets())
+        for has_frames in (False, True):
+            with self.subTest(has_frames=has_frames), tempfile.TemporaryDirectory() as work:
+                dest = Path(work) / "clip"
+                args = SimpleNamespace(steps=(), out=dest, url="https://example.test/", seconds=.25)
+
+                async def disconnect(capture, transport):
+                    if has_frames:
+                        first = asyncio.get_running_loop().time() - .4
+                        for packet in packets:
+                            capture.receive(packet, first)
+                    raise OSError("USB disconnected")
+
+                with patch.multiple("screen_record", UserspaceRsdTunnel=MagicMock(), DeviceInfoService=MagicMock(),
+                                    DisplayService=MagicMock(return_value=AsyncMock()), select_display=lambda _: {"displayId": 1},
+                                    display_rotation=lambda _: 0, open_media_receiver=lambda *_: (MagicMock(), "address")), \
+                     patch.object(VideoCapture, "read_stream", disconnect):
+                    measure = AsyncMock(return_value={"visible": True, "visual": {}, "elements": []})
+                    error_type = TapError if has_frames else OSError
+                    with self.assertRaisesRegex(error_type, "USB disconnected") as error:
+                        asyncio.run(record(args, "usb", "27", measure, None))
+                if has_frames:
+                    detail = error.exception.details
+                    timeline = json.loads(Path(detail["timeline"]).read_text())
+                    self.assertEqual(timeline["failure"]["message"], "USB disconnected")
+                    self.assertEqual((timeline["status"], timeline["summary"]["frames"]), ("partial", 4))
+                    self.assertEqual(len(inspect_clip(Path(detail["video"]), False)[0]), 4)
+                else:
+                    self.assertFalse(dest.exists())
+
     def test_record_accepts_one_gesture_and_its_options(self):
         base = ["iphone.py", "record", "https://example.test/", "--out", "clip"]
         for flags in ([], ["--tap", "#field"], ["--swipe", "left", "--selector", "#list"],

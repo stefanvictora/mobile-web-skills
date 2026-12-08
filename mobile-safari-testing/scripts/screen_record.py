@@ -114,7 +114,7 @@ async def record(args, udid, ios, measure, evaluate_phase):
     clock = asyncio.get_running_loop().time
     capture = VideoCapture()
     samples = []
-    started_at = ended_at = None
+    attempt_at = started_at = ended_at = None
     gestures = []
     current_step = 0
 
@@ -140,11 +140,12 @@ async def record(args, udid, ios, measure, evaluate_phase):
             await asyncio.sleep(.075)
 
     async def scenario(rsd):
-        nonlocal current_step, started_at, ended_at
+        nonlocal current_step, attempt_at, started_at, ended_at
         await asyncio.wait_for(capture.ready.wait(), 10)
         if args.steps:
             await asyncio.sleep(.25)
             for current_step, step in enumerate(args.steps, 1):
+                attempt_at = clock() - capture.first_received
                 started_at = ended_at = None
                 deadline = clock() + 3
                 while True:
@@ -170,55 +171,88 @@ async def record(args, udid, ios, measure, evaluate_phase):
         await sample()
         return clock() - capture.first_received
 
-    with output_bundle(dest) as work:
-        try:
-            async with UserspaceRsdTunnel(serial=udid, remotepairing_fallback=False) as rsd:
-                async with DeviceInfoService(rsd) as info, DisplayService(rsd) as service:
-                    display = select_display(await info.get_display_info())
-                    rotation = display_rotation(display)
-                    transport, address = open_media_receiver(service, (8 * 1024 * 1024, 1024 * 1024))
-                    tasks = []
-                    try:
-                        await service.start_video_stream(address, transport.port, rsd.service.address[0],
-                                                         display_id=display["displayId"], fec_enabled=False)
-                        action = asyncio.create_task(scenario(rsd))
-                        tasks = [action, asyncio.create_task(capture.read_stream(transport)),
-                                 asyncio.create_task(monitor())]
-                        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-                        for task in done:
-                            task.result()
-                        end = action.result()
-                    finally:
-                        for task in tasks:
-                            task.cancel()
-                        await asyncio.gather(*tasks, return_exceptions=True)
-                        transport.close()
-                    final = select_display(await info.get_display_info())
-                    if final["displayId"] != display["displayId"] or display_rotation(final) != rotation:
-                        raise ValueError("The display rotated or switched during recording.")
+    rotation = stopped_at = None
+
+    async def collect():
+        nonlocal rotation, stopped_at
+        async with UserspaceRsdTunnel(serial=udid, remotepairing_fallback=False) as rsd:
+            async with DeviceInfoService(rsd) as info, DisplayService(rsd) as service:
+                display = select_display(await info.get_display_info())
+                rotation = display_rotation(display)
+                transport, address = open_media_receiver(service, (8 * 1024 * 1024, 1024 * 1024))
+                tasks = []
+                try:
+                    await service.start_video_stream(address, transport.port, rsd.service.address[0],
+                                                     display_id=display["displayId"], fec_enabled=False)
+                    action = asyncio.create_task(scenario(rsd))
+                    tasks = [action, asyncio.create_task(capture.read_stream(transport)), asyncio.create_task(monitor())]
+                    done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                    for task in done:
+                        task.result()
+                    end = action.result()
+                finally:
+                    if capture.first_received is not None:
+                        stopped_at = clock() - capture.first_received
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                    transport.close()
+                final = select_display(await info.get_display_info())
+                if final["displayId"] != display["displayId"] or display_rotation(final) != rotation:
+                    raise ValueError("The display rotated or switched during recording.")
+                return end
+
+    def recording_error(exc):
+        if isinstance(exc, TapError):
+            error = exc
+        else:
+            code = "sequence_recording_failed" if len(args.steps) > 1 else "recording_failed"
+            if len(args.steps) == 1 and started_at is not None:
+                code = f"recording_failed_after_{args.steps[0].kind}"
+            dispatched = False if started_at is None else (True if ended_at is not None else None)
+            error = TapError(code, str(exc) or "Recording interrupted.", dispatched=dispatched)
+        error.details.update(seconds=stopped_at, completedSteps=len(gestures))
+        if current_step:
+            step = args.steps[current_step - 1]
+            error.details.update(step=current_step, type=step.kind, selector=step.selector, direction=step.direction,
+                                 attemptSeconds=attempt_at, startSeconds=started_at, endSeconds=ended_at)
+        return error
+
+    failure = None
+    try:
+        with output_bundle(dest) as work:
+            try:
+                end = await collect()
+            except (Exception, asyncio.CancelledError) as exc:
+                if not capture.frames:
+                    if isinstance(exc, TimeoutError):
+                        raise ValueError("No complete video keyframe arrived from the iPhone in time.") from exc
+                    raise
+                failure = recording_error(exc)
+                end = stopped_at
             await asyncio.to_thread(write_mp4, work / "video.mp4", capture, rotation, end)
             windows = [(g["startSeconds"], g["endSeconds"]) for g in gestures]
+            if failure:
+                windows.append((attempt_at if current_step > len(gestures) else end, end))
             summary = await asyncio.to_thread(review_video, work / "video.mp4", work, gesture_windows=windows)
-            single = gestures[0] if len(gestures) == 1 else None
+            single = gestures[0] if len(args.steps) == 1 and gestures else None
             tap = single if single and single["type"] == "tap" else None
-            return publish_report(work, dest, {"video": str(dest / "video.mp4"), "url": args.url,
+            status = "partial" if failure else "complete"
+            bundle = publish_report(work, dest, {"video": str(dest / "video.mp4"), "url": args.url,
+                "status": status, "failure": failure.details if failure else None,
                 "ios": ios, "summary": summary, "samples": samples,
                 "gestures": gestures, "gesture": single,
                 "tapSeconds": tap["startSeconds"] if tap else None,
                 "tap": {k: v for k, v in tap.items() if k not in ("type", "startSeconds", "endSeconds")} if tap else None,
                 "timeReference": "Video PTS from device. Samples and gesture times use host time since first received frame."})
-        except TapError as exc:
-            if len(args.steps) > 1:
-                exc.details.update(step=current_step, completedSteps=len(gestures))
-            raise
-        except (Exception, asyncio.CancelledError) as exc:
-            if len(args.steps) > 1 and current_step:
-                raise TapError("sequence_recording_failed", str(exc) or "Recording interrupted.",
-                               dispatched=False if started_at is None else (True if ended_at is not None else None),
-                               step=current_step, completedSteps=len(gestures)) from exc
-            if started_at is not None:
-                raise TapError(f"recording_failed_after_{args.steps[0].kind}", str(exc) or "Recording timed out.",
-                               dispatched=True if ended_at is not None else None) from exc
-            if isinstance(exc, TimeoutError):
-                raise ValueError("No complete video keyframe arrived from the iPhone in time.") from exc
-            raise
+    except (Exception, asyncio.CancelledError) as exc:
+        if failure is not None:
+            failure.details["saveError"] = str(exc) or "Saving the partial recording was interrupted."
+            raise failure from exc
+        if capture.frames:
+            raise recording_error(exc) from exc
+        raise
+    if failure:
+        failure.details.update(status=status, video=bundle["video"], sheet=bundle["sheet"], timeline=bundle["timeline"])
+        raise failure
+    return bundle

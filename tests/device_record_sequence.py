@@ -8,6 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import av
 from PIL import Image, ImageDraw
 from device_record_gestures import blue_areas
 from device_selector_tap import cli, inspect
@@ -76,20 +77,52 @@ async def main(destination):
         print(json.dumps({"ios": report["ios"], "video": result["video"], "frames": len(areas),
                           "seconds": result["durationSeconds"], "slideShift": shift,
                           "imageWidthBeforePinch": image_width, "imageWidthAfterPinch": final_width}), flush=True)
+        await inspect(CAROUSEL, URL)
+        assert await inspect(gallery(), URL)
         await inspect("""() => {
             window.sequenceTouches = 0;
-            document.querySelector('#photo').addEventListener('pointerdown', e => {
+            window.addEventListener('pointerdown', e => {
                 if (e.isTrusted) window.sequenceTouches++;
-            });
+            }, {capture:true});
+            const carousel = document.querySelector('#carousel');
+            carousel.addEventListener('scroll', () => {
+                if (!document.querySelector('#photo') || document.querySelector('#photo-cover')) return;
+                const cover = document.createElement('div');
+                cover.id = 'photo-cover';
+                cover.textContent = 'Bild verdeckt';
+                cover.style.cssText = 'position:fixed;left:8vw;top:15vh;width:70vw;height:18vh;' +
+                    'z-index:9999;display:grid;place-items:center;background:#b70072;color:white;font:24px sans-serif';
+                document.body.append(cover);
+            }, {passive:true});
             return true;
         }""", URL)
-        with tempfile.TemporaryDirectory() as work:
-            aborted = Path(work) / "aborted"
-            failure = await cli("record", URL, "--tap", "#photo", "--then", "--tap", "#missing",
-                                "--then", "--tap", "#photo", "--out", str(aborted), expected=1)
-            assert (failure["step"], failure["completedSteps"], failure["dispatched"]) == (2, 1, False), failure
-            assert not aborted.exists()
+        aborted = destination.with_name(destination.name + "-partial")
+        failure = await cli("record", URL, "--swipe", "left", "--selector", "#carousel", "--then",
+                            "--pinch", "out", "--selector", "#photo", "--then", "--tap", "#photo-cover",
+                            "--watch", "#photo-cover", "--out", str(aborted), expected=1)
+        assert (failure["step"], failure["completedSteps"], failure["dispatched"]) == (2, 1, False), failure
+        assert failure["error"] == "target_obscured" and failure["blocker"] == "div#photo-cover", failure
         assert await inspect("() => window.sequenceTouches", URL) == 1
+        timeline = json.loads(Path(failure["timeline"]).read_text(encoding="utf-8"))
+        assert timeline["status"] == failure["status"] == "partial"
+        detail = timeline["failure"]
+        assert all(detail[k] == failure[k] for k in ("step", "type", "selector", "blocker", "dispatched", "error", "seconds"))
+        assert (detail["type"], detail["selector"]) == ("pinch", "#photo")
+        swipe, = timeline["gestures"]
+        assert swipe["type"] == "swipe" and swipe["receipt"]["hitTarget"]
+        assert swipe["endSeconds"] < detail["seconds"] <= timeline["summary"]["durationSeconds"] + .01
+        assert timeline["samples"][-1]["elements"][0]["found"]
+        areas = []
+        with av.open(failure["video"]) as clip:
+            for frame in clip.decode(video=0):
+                image = frame.reformat(width=120, height=200, format="rgb24").to_image()
+                areas.append(sum(n for n, (r, g, b) in image.getcolors(120 * 200)
+                                 if r > 125 and g < 55 and 70 < b < 170))
+        assert areas[0] < 100 and areas[-1] > 500, (areas[0], areas[-1])
+        assert timeline["summary"]["sheetFrames"][-1]["index"] == len(areas) - 1
+        with Image.open(failure["sheet"]) as sheet:
+            sheet.verify()
+        print(json.dumps({"partialVideo": failure["video"], "frames": len(areas), "failure": detail}), flush=True)
     finally:
         await cli("reload", URL)
 

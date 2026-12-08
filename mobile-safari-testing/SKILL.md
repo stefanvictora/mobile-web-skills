@@ -112,7 +112,9 @@ Use `--then` when the next gesture depends on the state produced by the previous
 uv run --python 3.14 --script $cli record $url --swipe left --selector '#carousel' --then --pinch out --selector '#carousel [aria-current="true"] img' --factor 1.8 --watch '#carousel [aria-current="true"] img' --out artifacts/gallery-zoom
 ```
 
-Each step takes its own gesture options. `--out` and `--watch` apply to the whole clip. `--seconds` sets the tail after the last gesture. The recorder resolves each selector when its step starts and briefly waits for a following target to appear or settle. Keep the same test URL visible throughout. Read `timeline.json` → `gestures` in order for each target, touch receipt and time range. On failure, `step` is one-based, `completedSteps` counts confirmed gestures, and `dispatched` refers to the reported step. Inspect the page before retrying.
+Each step takes its own gesture options. `--out` and `--watch` apply to the whole clip. `--seconds` sets the tail after the last gesture. The recorder resolves each selector when its step starts and briefly waits for a following target to appear or settle. Keep the same test URL visible throughout. Read `timeline.json` → `gestures` in order for each confirmed target, touch receipt and time range.
+
+If a step fails after video has started, `record` exits with an error and returns the saved `video`, `sheet` and `timeline` paths in its JSON on stderr. Open the last frame in `frames.jpg` and check `timeline.json` → `failure` in a recording marked `partial`. Use `seconds` to locate the failure in the clip and `selector`, `blocker` or `count` to distinguish a visible obstruction from a selector mismatch. `step` is one-based, `completedSteps` counts confirmed gestures, and `dispatched` refers to the reported step. Check the current page state before retrying. Saving a clip requires a decodable frame; a `saveError` describes a failure while publishing it.
 
 ## Review a recording
 
