@@ -171,6 +171,39 @@ def finish_step(parser, args, *, required):
                         hold, count, interval, args.to),)
 
 
+class StepOption(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            parser.error(f"repeated {option_string} in one step, separate actions with --then")
+        setattr(namespace, self.dest, values)
+
+
+def add_steps(cmd):
+    actions = cmd.add_argument_group("one action per step (use --then between steps)")
+    for name in ("tap", "double-tap", "long-press", "two-finger-tap", "drag"):
+        actions.add_argument("--" + name, action=StepOption, metavar="CSS")
+    for name in ("swipe", "flick"):
+        actions.add_argument("--" + name, action=StepOption, choices=SWIPE_PATHS)
+    actions.add_argument("--pinch", action=StepOption, choices=("in", "out"))
+    actions.add_argument("--type", action=StepOption, metavar="TEXT", help="type into --selector CSS")
+    actions.add_argument("--key", action=StepOption, choices=KEYS)
+    actions.add_argument("--wait", action=StepOption, type=duration_seconds, metavar="SECONDS")
+    for condition in CONDITIONS:
+        actions.add_argument("--" + condition, action=StepOption, metavar="CSS")
+
+    options = cmd.add_argument_group("options for the current step")
+    options.add_argument("--selector", action=StepOption, metavar="CSS", help="target for swipe, flick, pinch or type")
+    options.add_argument("--timeout", action=StepOption, type=float, help="condition timeout (default 3s, 0 asserts now)")
+    options.add_argument("--to", action=StepOption, metavar="CSS", help="drag destination")
+    options.add_argument("--hold", action=StepOption, type=float, help="seconds held before dragging (default 0.5)")
+    options.add_argument("--count", action=StepOption, type=int, help="tap count (1–100)")
+    options.add_argument("--interval", action=StepOption, type=float, help="seconds between taps (default 0.1)")
+    options.add_argument("--duration", action=StepOption, type=duration_seconds, metavar="SECONDS",
+                         help="travel or long-press time")
+    options.add_argument("--factor", action=StepOption, type=pinch_factor, help="pinch ratio (default 2)")
+    options.add_argument("--axis", action=StepOption, choices=("auto", "horizontal", "vertical"))
+
+
 class NextStep(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
         finish_step(parser, namespace, required=True)
@@ -187,6 +220,8 @@ def read_steps(parser, args):
         parser.error(f"cannot read --steps: {exc}")
     if not isinstance(rows, list) or not rows:
         parser.error("--steps requires a nonempty JSON array")
+    step_parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    add_steps(step_parser)
     for i, row in enumerate(rows, 1):
         if not isinstance(row, dict):
             parser.error(f"step {i}: expected a JSON object")
@@ -203,7 +238,7 @@ def read_steps(parser, args):
             fields[field] = value
         # Apply the same argparse choices, units and bounds as inline actions.
         flags = ["--" + k.replace("_", "-") + "=" + str(v) for k, v in fields.items()]
-        parsed = parser.parse_args(["record", args.url, "--out", ".", *flags])
+        parsed = step_parser.parse_args(flags)
         parsed.steps = args.steps
         finish_step(parser, parsed, required=True)
         args.steps = parsed.steps
@@ -250,14 +285,11 @@ def arguments(argv=None):
             cmd.add_argument("--text", required=True, dest="type")
         if action == "key":
             cmd.add_argument("key", choices=KEYS)
-        if sequence:
-            cmd.add_argument("--type", metavar="TEXT", help="type into --selector CSS")
-            cmd.add_argument("--key", choices=KEYS)
         if action == "inspect":
             cmd.add_argument("--interactive", action="store_true", help="list interactive elements (default)")
             cmd.add_argument("--selector", default="html", metavar="CSS", help="scope to one subtree")
             cmd.add_argument("--limit", type=int, default=50)
-        if sequence or action == "wait":
+        if action == "wait":
             for condition in CONDITIONS:
                 cmd.add_argument("--" + condition, metavar="CSS")
             cmd.add_argument("--timeout", type=float, help="condition timeout in seconds (default 3, 0 asserts now)")
@@ -273,17 +305,10 @@ def arguments(argv=None):
             cmd.add_argument("--keep-state", action="store_true", help="skip reload between runs")
             cmd.add_argument("--stop-on-failure", action="store_true", help="end repetitions on first failed step")
             cmd.add_argument("--steps", dest="steps_file", type=Path, help="JSON array of steps instead of inline flags")
-            cmd.add_argument("--wait", type=duration_seconds, metavar="SECONDS")
             cmd.set_defaults(steps=())
-            cmd.add_argument("--tap", metavar="CSS", help="tap this selector")
-            cmd.add_argument("--double-tap", metavar="CSS")
-            cmd.add_argument("--two-finger-tap", metavar="CSS")
-            cmd.add_argument("--flick", choices=SWIPE_PATHS)
-            cmd.add_argument("--long-press", metavar="CSS")
-            cmd.add_argument("--swipe", choices=SWIPE_PATHS, help="swipe on --selector")
-            cmd.add_argument("--pinch", choices=("in", "out"), help="pinch on --selector")
+            add_steps(cmd)
             cmd.add_argument("--then", action=NextStep, nargs=0, help="start the next step")
-            cmd.add_argument("--seconds", type=float, default=3, help="seconds after the final gesture, or total if manual (0.25 to 12)")
+            cmd.add_argument("--seconds", type=float, help="video or trace tail, or manual clip length (0.25 to 12 seconds)")
         if action == "two-finger-tap":
             cmd.add_argument("--selector", dest="two_finger_tap", required=True, metavar="CSS")
             cmd.add_argument("--axis", choices=("auto", "horizontal", "vertical"))
@@ -291,9 +316,9 @@ def arguments(argv=None):
             cmd.add_argument("flick", choices=SWIPE_PATHS)
             cmd.add_argument("--selector", required=True, metavar="CSS")
             cmd.add_argument("--duration", type=duration_seconds)
-        if action == "drag" or sequence:
-            cmd.add_argument("--drag" if sequence else "--from", dest="drag", required=not sequence, metavar="CSS")
-            cmd.add_argument("--to", required=not sequence, metavar="CSS")
+        if action == "drag":
+            cmd.add_argument("--from", dest="drag", required=True, metavar="CSS")
+            cmd.add_argument("--to", required=True, metavar="CSS")
             cmd.add_argument("--hold", type=float, help="seconds held before moving (default 0.5)")
         if action == "keyboard":
             cmd.add_argument("--field", required=True, metavar="CSS")
@@ -302,9 +327,9 @@ def arguments(argv=None):
                              help="save the full PNG and a smaller FILE.preview.jpg alongside it")
             cmd.add_argument("--image", choices=("device", "page"), default="device",
                              help="device includes system UI; page crops WebKit content to the visual viewport")
-        if action in ("tap", "trace", "run", "record"):
+        if action == "tap":
             cmd.add_argument("--count", type=int, help="number of taps on a CSS target (1–100)")
-        if action in ("tap", "double-tap", "trace", "run", "record"):
+        if action in ("tap", "double-tap"):
             cmd.add_argument("--interval", type=float, help="seconds from release to next tap (default 0.1)")
         if action == "double-tap":
             cmd.add_argument("--selector", required=True, metavar="CSS")
@@ -312,7 +337,7 @@ def arguments(argv=None):
         if action == "long-press":
             cmd.add_argument("--selector", required=True, metavar="CSS")
             cmd.add_argument("--duration", type=duration_seconds, default=.8)
-        if action in ("tap", "swipe", "pinch", "trace", "run", "record"):
+        if action in ("tap", "swipe", "pinch"):
             cmd.add_argument("--selector", metavar="CSS", help="unique CSS selector in the visible document")
         if action == "tap":
             cmd.add_argument("x", nargs="?", type=float, help="0..1 in the panel's native orientation")
@@ -324,11 +349,11 @@ def arguments(argv=None):
                              help="custom start and end, fractions of the whole screen from top left")
         if action == "pinch":
             cmd.add_argument("direction", choices=("in", "out"), help="in brings fingers together, out spreads them")
-        if action in ("pinch", "trace", "run", "record"):
+        if action == "pinch":
             cmd.add_argument("--factor", type=pinch_factor, help="ratio of wide to narrow pinch spacing (default: 2)")
             cmd.add_argument("--axis", choices=("auto", "horizontal", "vertical"),
                              help="axis of finger travel (auto prefers the longer visible dimension)")
-        if action in ("swipe", "pinch", "drag", "trace", "run", "record"):
+        if action in ("swipe", "pinch", "drag"):
             cmd.add_argument("--duration", type=duration_seconds, metavar="SECONDS",
                              help="drag time in seconds (default: 0.3, maximum: 12)")
     args = parser.parse_args(argv)
@@ -351,6 +376,10 @@ def arguments(argv=None):
             parser.error("--selector requires nonempty CSS")
         args.steps = (Step(args.action, args.selector, None, .3, None, None, args.duration),)
     if args.action in ("trace", "run", "record"):
+        if args.seconds is not None and not (args.out or args.events):
+            parser.error("--seconds requires recording or tracing, use --wait for a delay")
+        if args.seconds is None:
+            args.seconds = 3 if args.out else .4
         if not 1 <= args.repeat <= 100:
             parser.error("--repeat must be between 1 and 100")
         if args.steps_file:

@@ -177,7 +177,7 @@ async def run_steps(args, udid, measure, evaluate):
             async with sequence.tracing():
                 await sequence.execute(rsd)
                 if getattr(args, "events", False):
-                    await asyncio.sleep(.4)
+                    await asyncio.sleep(args.seconds)
         except TapError as exc:
             exc.details.update(steps=sequence.results, **sequence.trace)
             raise

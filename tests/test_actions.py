@@ -17,6 +17,18 @@ def cli(action, *flags):
 
 
 class Actions(unittest.IsolatedAsyncioTestCase):
+    def test_bad_sequences_fail_before_input_instead_of_overwriting_an_action(self):
+        for flags in [
+            ["--tap", "#a", "--tap", "#b"],
+            ["--tap", "#a", "--then", "--drag", "#b"],
+            ["--tap", "#a", "--then", "--type", "ü", "--selector", "#field"],
+            ["--double-tap", "#a", "--interval", "nan"],
+            ["--tap", "#a", "--then", "--visible", "#a", "--timeout", "-1"],
+            ["--tap", "#a", "--seconds", "2"],
+        ]:
+            with self.subTest(flags=flags), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                cli("run", *flags)
+
     async def test_repeat_reloads_between_runs_and_keeps_failures_in_the_summary(self):
         from sequence import run_plan
         from selector_tap import TapError
