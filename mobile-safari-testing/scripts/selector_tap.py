@@ -94,7 +94,7 @@ def pinch_paths(first, last, direction, factor):
 
 
 async def selector_gesture(udid, url, selector, evaluate_phase, *, direction=None, duration=.3, factor=None, axis=None,
-                           measure=None, rsd=None, on_dispatch=None, on_complete=None):
+                           measure=None, rsd=None, on_dispatch=None, on_complete=None, step=None):
     from pymobiledevice3.remote.core_device.device_info import DeviceInfoService, select_display
     from pymobiledevice3.remote.core_device.hid_service import IndigoHIDService
     from pymobiledevice3.remote.core_device.screen_capture_service import ScreenCaptureService
@@ -104,7 +104,7 @@ async def selector_gesture(udid, url, selector, evaluate_phase, *, direction=Non
     gesture = "pinch" if factor is not None else ("swipe" if direction else "tap")
 
     async def phase(action):
-        value = await evaluate_phase(SCRIPT, url, selector, key, action, COLORS, direction, factor, axis)
+        value = await evaluate_phase(SCRIPT, url, selector, key, action, COLORS, direction, factor, axis, step.count if step else 1)
         if isinstance(value, dict) and "error" in value:
             raise TapError(**value)
         return value
@@ -142,6 +142,19 @@ async def selector_gesture(udid, url, selector, evaluate_phase, *, direction=Non
                     await hid.drag(*first, second=second, duration=duration)
                 elif direction:
                     await hid.drag(*point, *end, duration=duration)
+                elif step and step.count > 1:
+                    clock = asyncio.get_running_loop().time
+                    starts = []
+                    origin = clock()
+                    for i in range(step.count):
+                        if i:
+                            await asyncio.sleep(step.interval)
+                        starts.append(clock() - origin)
+                        await hid.tap(*point)
+                    result.update(count=step.count, interval=step.interval, tapStartSeconds=starts)
+                elif step and step.kind == "long-press":
+                    result.update(input="native-panel-long-press", hold=step.hold)
+                    await hid.tap(*point, hold=step.hold)
                 else:
                     await hid.tap(*point)
                 dispatched = True

@@ -1,0 +1,38 @@
+"""Exercise native actions exclusively in a dedicated iPhone test tab."""
+import asyncio
+
+from device_selector_tap import cli, inspect
+
+URL = "https://www.selenium.dev/selenium/web/web-form.html?iphone-actions=1"
+FIXTURE = """() => {
+    document.body.innerHTML = '<button id="a">First</button><button id="b">Second</button>';
+    for (const el of document.querySelectorAll('button'))
+        el.style.cssText = 'touch-action:none;user-select:none;-webkit-touch-callout:none;width:38vw;height:18vh;margin:4vw';
+    window.events = [];
+    for (const type of ['pointerdown', 'pointerup'])
+        window.addEventListener(type, e => {
+            if (e.isTrusted) events.push([type, document.elementFromPoint(e.clientX,e.clientY)?.id, e.timeStamp]);
+        }, true);
+    return true;
+}"""
+
+
+async def main():
+    await cli("open", URL)
+    await cli("reload", URL)
+    try:
+        await inspect(FIXTURE, URL)
+        await cli("long-press", URL, "--selector", "#a", "--duration", ".65")
+        events = await inspect("() => events", URL)
+        assert events[1][2] - events[0][2] > 550, events
+        await cli("tap", URL, "--selector", "#b", "--count", "3", "--interval", ".08")
+        events = await inspect("() => events", URL)
+        assert [e[1] for e in events] == ["a"] * 2 + ["b"] * 6, events
+        assert events[6][2] - events[2][2] < 650, events
+        print(events, flush=True)
+    finally:
+        await cli("reload", URL)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -1,4 +1,4 @@
-function selectorGesture(url, selector, key, action, colors, direction, factor, axis) {
+function selectorGesture(url, selector, key, action, colors, direction, factor, axis, count = 1) {
   const state = window[key];
   if (action === 'cleanup') {
     state?.cleanup();
@@ -128,7 +128,7 @@ function selectorGesture(url, selector, key, action, colors, direction, factor, 
     marker.style.setProperty('top', (point.y - origin.top - origin.height / 2) + 'px', 'important');
   }
   const session = {
-    path, el, markers: [], geometry: JSON.stringify(geometry()), receipt: null,
+    path, el, markers: [], geometry: JSON.stringify(geometry()), receipt: null, taps: [],
     observe(event) {
       if (session.receipt || !event.isTrusted) return;
       if (pinch && event.touches.length === 2) {
@@ -138,9 +138,15 @@ function selectorGesture(url, selector, key, action, colors, direction, factor, 
         }));
         session.receipt = {event: event.type, trusted: true, contacts, hitTarget: contacts.every(c => c.hitTarget)};
       } else if (!pinch && event.pointerType === 'touch') {
-        session.receipt = {event: event.type, trusted: true, pointerType: event.pointerType,
+        const tap = {event: event.type, trusted: true, pointerType: event.pointerType,
           hitTarget: event.composedPath().includes(el), target: identify(event.target),
           clientX: event.clientX, clientY: event.clientY};
+        if (count === 1) session.receipt = tap;
+        else {
+          session.taps.push({...tap, milliseconds: event.timeStamp});
+          if (session.taps.length === count)
+            session.receipt = {trusted: true, hitTarget: session.taps.every(t => t.hitTarget), taps: session.taps};
+        }
       }
     },
     cleanup() {

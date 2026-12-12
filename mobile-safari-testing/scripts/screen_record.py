@@ -153,7 +153,7 @@ async def record(args, udid, ios, measure, evaluate_phase):
                         result = await selector_gesture(
                             udid, args.url, step.selector, evaluate_phase,
                             direction=step.direction, duration=step.duration, factor=step.factor, axis=step.axis,
-                            measure=measure, rsd=rsd, on_dispatch=mark_dispatch, on_complete=mark_complete,
+                            measure=measure, rsd=rsd, on_dispatch=mark_dispatch, on_complete=mark_complete, step=step,
                         )
                         break
                     except TapError as exc:
