@@ -133,13 +133,14 @@ async def record(args, udid, ios, measure, evaluate_phase):
 
     async def scenario(rsd):
         await asyncio.wait_for(capture.ready.wait(), 10)
-        if args.steps:
-            await asyncio.sleep(.25)
-            await sequence.execute(rsd)
-        else:
-            print(f"Recording is ready. Perform the gesture now ({args.seconds:g} seconds).",
-                  file=sys.stderr, flush=True)
-        await asyncio.sleep(args.seconds)
+        async with sequence.tracing():
+            if args.steps:
+                await asyncio.sleep(.25)
+                await sequence.execute(rsd)
+            else:
+                print(f"Recording is ready. Perform the gesture now ({args.seconds:g} seconds).",
+                      file=sys.stderr, flush=True)
+            await asyncio.sleep(args.seconds)
         await sample()
         return clock() - capture.first_received
 
@@ -208,7 +209,7 @@ async def record(args, udid, ios, measure, evaluate_phase):
             status = "partial" if failure else "complete"
             bundle = publish_report(work, dest, {"video": str(dest / "video.mp4"), "url": args.url,
                 "status": status, "failure": failure.details if failure else None,
-                "ios": ios, "summary": summary, "samples": samples,
+                **sequence.trace, "ios": ios, "summary": summary, "samples": samples,
                 "gestures": gestures, "gesture": single,
                 "tapSeconds": tap["startSeconds"] if tap else None,
                 "tap": {k: v for k, v in tap.items() if k not in ("type", "startSeconds", "endSeconds")} if tap else None,
@@ -223,4 +224,4 @@ async def record(args, udid, ios, measure, evaluate_phase):
     if failure:
         failure.details.update(status=status, video=bundle["video"], sheet=bundle["sheet"], timeline=bundle["timeline"])
         raise failure
-    return bundle
+    return {**bundle, **sequence.trace}

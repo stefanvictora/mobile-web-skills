@@ -1,6 +1,7 @@
 """Run a plan against one attached Safari tab, optionally on the video clock."""
 import asyncio
-from contextlib import AsyncExitStack
+import uuid
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
 from pymobiledevice3.remote.userspace_tunnel import UserspaceRsdTunnel
@@ -8,6 +9,7 @@ from pymobiledevice3.remote.userspace_tunnel import UserspaceRsdTunnel
 from selector_tap import TapError, prepare_gesture, touch_services
 from native_keys import FOCUS, hid, send_keys
 
+TRACE = Path(__file__).with_name("trace.js").read_text(encoding="utf-8")
 STATE = Path(__file__).with_name("state.js").read_text(encoding="utf-8")
 
 
@@ -48,6 +50,24 @@ class Sequence:
         self.results = []
         self.index = 0
         self.attempt = self.start = self.end = None
+
+        self.trace = {}
+
+    @asynccontextmanager
+    async def tracing(self):
+        if not getattr(self.args, "events", False):
+            yield
+            return
+        key = "__iphone_trace_" + uuid.uuid4().hex
+        if not await self.evaluate(TRACE, self.args.url, key, "start"):
+            raise TapError("tab_changed", "Expected a visible test tab before tracing.")
+        try:
+            yield
+        finally:
+            try:
+                self.trace["trace"] = await asyncio.wait_for(self.evaluate(TRACE, self.args.url, key, "stop"), 2)
+            except Exception:
+                self.trace["trace"] = {"error": "trace_lost", "events": []}
 
     def begin(self):
         self.start = self.clock()
@@ -153,11 +173,14 @@ async def run_steps(args, udid, measure, evaluate):
         if any(s.native for s in args.steps):
             rsd = await stack.enter_async_context(UserspaceRsdTunnel(serial=udid, remotepairing_fallback=False))
         try:
-            await sequence.execute(rsd)
+            async with sequence.tracing():
+                await sequence.execute(rsd)
+                if getattr(args, "events", False):
+                    await asyncio.sleep(.4)
         except TapError as exc:
-            exc.details["steps"] = sequence.results
+            exc.details.update(steps=sequence.results, **sequence.trace)
             raise
-    result = {"steps": sequence.results, "completedSteps": len(sequence.results)}
+    result = {**sequence.trace, "steps": sequence.results, "completedSteps": len(sequence.results)}
     try:
         result["after"] = await measure()
     except Exception as exc:

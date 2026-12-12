@@ -17,6 +17,22 @@ def cli(action, *flags):
 
 
 class Actions(unittest.IsolatedAsyncioTestCase):
+    async def test_trace_returns_page_events_even_when_an_assertion_fails(self):
+        from sequence import run_steps
+        from selector_tap import TapError
+        plan = cli("trace", "--visible", "#done", "--timeout", "0", "--events")
+
+        async def page(script, url, *args):
+            if args[-1] == "start":
+                return True
+            if args[-1] == "stop":
+                return {"events": [{"type": "pointercancel", "ms": 42}], "dropped": 0}
+            return {"visible": False}
+
+        with self.assertRaises(TapError) as error:
+            await run_steps(plan, None, None, page)
+        self.assertEqual(error.exception.details["trace"]["events"][0]["type"], "pointercancel")
+
     async def test_native_type_and_key_release_shift_and_do_not_echo_input(self):
         plan = cli("run", "--type", "Ab", "--selector", "#field", "--then", "--key", "Backspace")
         from native_keys import send_keys
