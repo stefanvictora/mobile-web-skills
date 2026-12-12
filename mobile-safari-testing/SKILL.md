@@ -5,10 +5,10 @@ description: Test web apps in Safari on a USB-connected iPhone or iPad. Inspect 
 
 # Test a web app in iOS Safari
 
-Run the CLI from the **project under test** so artifacts land in that project. Resolve `scripts/iphone.py` relative to this skill. The personal installation on Windows uses this path.
+Run the CLI from the **project under test** so artifacts land in that project. Resolve `scripts/iphone.py` relative to the directory containing this SKILL.md. The PowerShell example assumes a user installation under `$HOME/.agents/skills`. Adjust the path for other installations.
 
 ```powershell
-$cli = Join-Path $env:USERPROFILE '.codex/skills/mobile-safari-testing/scripts/iphone.py'
+$cli = Join-Path $HOME '.agents/skills/mobile-safari-testing/scripts/iphone.py'
 ```
 
 For a live test, set `$url` to the exact page the phone can reach. In Safari, `localhost` points to the phone. Reuse an existing URL or, when available, use `mobile-web-preview` to serve a local app or prototype over Tailscale. For controlled device tests, choose explicit reloads so a rebuild cannot interrupt a gesture. After a successful build, use `reload $url` when the test calls for a fresh page.

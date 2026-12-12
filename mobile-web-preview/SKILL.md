@@ -5,10 +5,10 @@ description: Make a local web app, watch build or HTML prototype available on a 
 
 # Preview a local app on a mobile device
 
-Run from the project or worktree directory. Resolve `scripts/preview.mjs` relative to this skill. Node 22.13+ and a signed-in Tailscale CLI are needed on the host. The phone needs Tailscale and permission to reach the host's HTTPS port. A person using Safari needs no USB connection.
+Run from the project or worktree directory. Resolve `scripts/preview.mjs` relative to the directory containing this SKILL.md. The PowerShell example assumes a user installation under `$HOME/.agents/skills`. Adjust the path for other installations. Node 22.13+ and a signed-in Tailscale CLI are needed on the host. The phone needs Tailscale and permission to reach the host's HTTPS port. A person using Safari needs no USB connection.
 
 ```powershell
-$preview = Join-Path $env:USERPROFILE '.codex/skills/mobile-web-preview/scripts/preview.mjs'
+$preview = Join-Path $HOME '.agents/skills/mobile-web-preview/scripts/preview.mjs'
 node $preview status
 node $preview doctor
 ```
@@ -30,7 +30,7 @@ node $preview start --project scripts/mobile-preview.mjs --port 8443
 - **Static** serves a dedicated public directory with an `index.html`. Use a small folder for a standalone prototype. Only put files intended for the device there. Never serve a repository or a private data directory. Each saved change produces a snapshot. This does not validate JavaScript or coordinate a multi-file compiler.
 - **Vite** uses the project's installed Vite and config to build into a fresh temporary directory on edits. It works for browser apps with static output. Run any required code generation first. Check that the config and plugins respect a custom output directory. Development-only API proxies do not run in a static build. Managed snapshots are limited to 128 MiB each.
 - **Proxy** forwards HTTP and WebSocket traffic to the given port on `127.0.0.1`, preserving the public Host and Origin. Prefer this for SSR and API backends. Both proxy and managed previews restrict access to the host user's Tailscale login. Keep backends on loopback. The app controls its own HMR and builds in proxy mode.
-- **Project** runs a Node entry point that already starts its own Tailscale Serve route on the specified HTTPS port. For example, Better Notes uses `scripts/mobile-preview.mjs` after icon generation. Set the project's port variable to match. For a loopback service that already handles access and needs Serve's identity headers, `start --direct 4174` skips the built-in gateway. Both paths report unverified access. Check the actual restriction and communicate who else might have access before using private content.
+- **Project** runs a Node entry point that already starts its own Tailscale Serve route on the specified HTTPS port. Set the project's port variable to match. For a loopback service that already handles access and needs Serve's identity headers, `start --direct 4174` skips the built-in gateway. Both paths report unverified access. Check the actual restriction and communicate who else might have access before using private content.
 
 For `--proxy` or `--direct`, omit `--launch` to leave a running server under its original owner's control. A launcher is a foreground Node script relative to the project. It receives `MOBILE_PREVIEW_ORIGIN`, `MOBILE_PREVIEW_PORT` (HTTPS), and for upstream servers `MOBILE_PREVIEW_UPSTREAM` (local port). Map these to the app's settings. Keep the launcher alive for the lifetime of its child processes. Verify the app through HTTPS after startup, especially for redirects, login and API writes.
 

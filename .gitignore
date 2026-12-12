@@ -1,8 +1,17 @@
-# Lokale Entwicklungsumgebung
+# Local development
 .idea/
+.vscode/
+.DS_Store
+Thumbs.db
+node_modules/
 .venv/
 __pycache__/
 *.py[cod]
+.env
+.env.*
+!.env.example
+*.log
+.mobile-preview/
 
-# Geräte-Screenshots und Messprotokolle
+# Device screenshots, recordings and traces
 /artifacts/

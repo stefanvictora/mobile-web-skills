@@ -1,5 +1,5 @@
 function measure(expectedURL, selectors) {
-  if (location.href !== expectedURL) throw new Error('Der Test-Tab hat die URL gewechselt.');
+  if (location.href !== expectedURL) throw new Error('The test tab changed URL.');
   const viewport = window.visualViewport;
   const elements = selectors.map(selector => {
     const node = document.querySelector(selector);

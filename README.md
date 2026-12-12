@@ -1,68 +1,59 @@
-# Preview and test web apps on iPhone and iPad with Codex
+# Mobile Web Skills
 
-The [mobile-web-preview skill](mobile-web-preview/SKILL.md) gives a local app or HTML prototype a private Tailscale HTTPS address. Open it in Safari to see edits as they build. For a device test, switch to manual reloads and use the same address with the testing skill.
+Preview a local web app on your phone and let your coding agent test it in Safari on a real iPhone or iPad.
 
-The `mobile-safari-testing` skill lets a Codex agent test a web app in Safari on a USB-connected iPhone or iPad. The agent can tap a field, swipe a carousel or pinch a map using a CSS selector, measure the visual viewport with the keyboard open, and capture a screenshot of the whole display.
+| Skill | What you can ask for | What you need |
+| --- | --- | --- |
+| [mobile-web-preview](mobile-web-preview/SKILL.md) | Open an HTML prototype, watch a Vite build or share a local server over private HTTPS. | Node.js 22.13+ and Tailscale on the host, Tailscale on the phone |
+| [mobile-safari-testing](mobile-safari-testing/SKILL.md) | Check keyboard overlap, replay native gestures, inspect controls or record a transition. | [uv](https://docs.astral.sh/uv/), USB and Safari Web Inspector for live tests |
 
-## Design principles
+Use either skill on its own. A preview works without USB. Safari tests work with any reachable test URL. You can also [review an existing recording](mobile-safari-testing/SKILL.md#review-a-recording) offline.
 
-Give agents tools they can combine, sensible defaults and examples. A project may already have a preview server, and a test may start with the correct Safari tab open. Preserve that state when it helps. Require a particular sequence only when skipping it can invalidate the result or affect the wrong target.
+## Install for Codex
 
-Keep preview hosting and device testing independently usable. A [preview address](GLOSSARY.md) connects the two workflows. See the [scope and acceptance scenarios](docs/mobile-web-preview.md).
+Download or clone this repository. From its root, run the [Skills CLI](https://github.com/vercel-labs/skills) with Node.js installed.
 
-## Start a preview
-
-Copy either or both skill directories to your personal Codex skills directory. From a Vite project with dependencies installed, run the following in PowerShell with Node 22.13+ and Tailscale. Sign in with the same account on the phone and host.
-
-```powershell
-$preview = Join-Path $env:USERPROFILE '.codex/skills/mobile-web-preview/scripts/preview.mjs'
-$session = node $preview start --vite | ConvertFrom-Json
-$session.url
+```sh
+npx skills add . --agent codex --skill mobile-web-preview mobile-safari-testing --global --copy
 ```
 
-For static HTML, use `start --static ./prototype` with a dedicated public directory containing an `index.html`. Use `start --proxy 3000` for a loopback app server on port 3000. The [skill guide](mobile-web-preview/SKILL.md) covers project launchers, access, build status and device handoff.
+For just one skill, keep only its name after `--skill`. If you prefer a manual install, copy the complete skill folder into [`$HOME/.agents/skills/`](https://developers.openai.com/codex/skills/). Restart Codex if the skills don't appear. The first Safari command lets uv provision Python 3.14 and the packages declared in the script.
 
-The preview stays available across agent turns until stopped. In the same project run `node $preview status` or `node $preview stop --session $session.id`. Run the offline preview tests from this repository with `node --test tests/mobile-preview.test.mjs`.
+## Try it
 
-## Run Safari tests from the repository
+**Preview your app.** Sign in to Tailscale with the same account on both devices. The host needs the Tailscale CLI and HTTPS enabled for Serve. Ask Codex from your app directory.
 
-From the repository root, use `uv` in PowerShell to check the device connection and list the available commands.
+> Use $mobile-web-preview to put my Vite app on my phone. Give me the private URL and reload Safari after each successful build.
 
-```powershell
-$cli = './mobile-safari-testing/scripts/iphone.py'
-uv run --python 3.14 --script $cli doctor
-uv run --python 3.14 --script $cli --help
-```
+**Check a layout.** Connect an unlocked iPhone or iPad by USB, trust the computer and turn on **Settings → Apps → Safari → Advanced → Web Inspector**. Open the page in Safari and keep it in front.
 
-To use the skill across projects, copy the entire `mobile-safari-testing` folder into your personal Codex skills directory and invoke it with `$mobile-safari-testing`. For device setup and examples covering the keyboard, native taps, and screenshots, see the [skill guide](mobile-safari-testing/SKILL.md).
+> Use $mobile-safari-testing to focus the email field on the checkout page. Measure how much space the keyboard takes and check whether the submit button is still visible.
 
-To inspect an animation, use `record` to capture a short device video, a sheet of timestamped frames, and viewport measurements. See [Record a keyboard transition](mobile-safari-testing/SKILL.md#record-a-keyboard-transition), [Record a swipe or pinch](mobile-safari-testing/SKILL.md#record-a-swipe-or-pinch), and [Review a recording](mobile-safari-testing/SKILL.md#review-a-recording).
+**Try both with the included [keyboard demo](examples/keyboard/index.html).** Start in this repository with an ordinary webpage open in Safari.
 
-## Replay a mobile interaction
+> Preview only `examples/keyboard` in manual mode. On my connected iPhone, focus `#message` and check whether `#action` fits in the visible viewport. Report the measurements and stop the preview when done.
 
-Use the same steps for a quick run, an event trace or a screen recording. Replace the URL and selectors with those in your test app.
+On a test iPhone, the keyboard hid the entire **Clear message** button. The layout height stayed constant, so measuring that alone would have missed the problem.
 
-```powershell
-$url = 'https://staging.example.org/inbox'
-uv run --python 3.14 --script $cli open $url
-uv run --python 3.14 --script $cli inspect $url
-uv run --python 3.14 --script $cli run $url --viewport before --then --long-press '#message' --then --visible '#menu' --then --inspect '#menu' --then --viewport after
-uv run --python 3.14 --script $cli trace $url --tap '#close' --then --hidden '#menu' --record artifacts/close
-```
+| Height in CSS pixels | Before focus | Keyboard open |
+| --- | ---: | ---: |
+| Layout viewport | 699 | 699 |
+| Visual viewport | 699 | 369 |
 
-For quick interactions, use `tap --count` on one target or `run --fast` across stable targets. For dependent steps, let the default mode resolve targets as the page changes. See [Choose an action](mobile-safari-testing/SKILL.md#choose-an-action) for drag and drop, keyboard input and gestures, and [Run a scenario](mobile-safari-testing/SKILL.md#run-a-scenario) for JSON replay, assertions and repetitions.
+[Reproduce the measurement and retest a fix](docs/development.md#try-the-checkout-on-a-device).
 
-## Tests
+## Compatibility
 
-The first command runs the offline tests. The device tests use dedicated Safari tabs to verify selector taps, native scrolling, two-finger page zoom and application-handled pinches.
+- **Tested on Windows with an iPhone running iOS 27.2.1.** The demo covered a private static preview, keyboard measurement, an edit followed by a manual reload, and a native tap.
+- **iPad, macOS and Linux** have not been verified in this setup. The command examples use PowerShell.
+- **Native gestures, full-screen captures and recording** require additional [device setup](mobile-safari-testing/SKILL.md#troubleshoot-device-access), including Developer Mode and a mounted developer image. Web Inspector alone supports page inspection and keyboard measurements.
 
-```powershell
-uv run --python 3.14 --with pymobiledevice3==11.72.0 --with av==19.0.2 python -m unittest discover -s tests
-uv run --python 3.14 --with pymobiledevice3==11.72.0 python tests/device_selector_tap.py
-uv run --python 3.14 --with pymobiledevice3==11.72.0 python tests/device_swipe.py
-uv run --python 3.14 --with pymobiledevice3==11.72.0 python tests/device_pinch.py
-uv run --python 3.14 --with pymobiledevice3==11.72.0 --with av==19.0.2 python tests/device_record_gestures.py
-uv run --python 3.14 --with pymobiledevice3==11.72.0 --with av==19.0.2 python tests/device_record_sequence.py
-uv run --python 3.14 --with pymobiledevice3==11.72.0 --with av==19.0.2 python tests/device_actions.py
-uv run --python 3.14 --with pymobiledevice3==11.72.0 --with av==19.0.2 python tests/device_scenario.py
-```
+## Privacy and cleanup
+
+- Serve only a dedicated public directory. The built-in gateway checks the host user's Tailscale identity. For `--direct` or a custom project launcher, verify who can reach the app before using private content.
+- Previews stay up across agent turns. Ask the agent to stop the session when you finish. See [session management](mobile-web-preview/SKILL.md#session-ownership).
+- Use isolated test data. A local app can still send real messages or write to a production backend. Device recordings may include notifications and keyboard suggestions. Review captures and traces before sharing them.
+
+## Development
+
+[Run tests and try the CLI](docs/development.md) · [Glossary](GLOSSARY.md) · [Architecture decisions](docs/adr/) · [MIT license](LICENSE)

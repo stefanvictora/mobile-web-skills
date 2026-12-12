@@ -15,8 +15,8 @@ The first release should let an agent take a local app or a standalone prototype
 | --- | --- |
 | Standalone HTML prototype | A phone can open the URL and view an edit without a USB connection. |
 | Vite project with no preview command | A successful build, a broken edit and a recovery demonstrate which version the phone receives. |
-| Better Notes | The agent can reuse the existing mobile workflow and identify which capabilities it provides. |
-| Tell Me More | A Next.js preview can accept a same-origin write to isolated test data. Check media storage separately before trying an upload. |
+| Project with a custom preview launcher | The agent can reuse the existing mobile workflow and identify which capabilities it provides. |
+| Next.js app with a database | A preview can accept a same-origin write to isolated test data. Check media storage separately before trying an upload. |
 | Safari device test | A second agent can find the session, wait for an edit, reload the correct tab, replay an interaction and compare measurements. |
 
 Use a fresh agent for a trial with only the skill and the task. Record any project knowledge it had to rediscover. Test on Windows first and keep macOS and Linux in scope.

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keyboard check · Mobile Web Skills</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; background: #f5f6ef; color: #142e2a; font: 1rem/1.45 system-ui, sans-serif }
+  main { max-width: 32rem; margin: auto; padding: 1.5rem }
+  h1 { margin: 0 0 1rem; font-size: 1.8rem; letter-spacing: -.04em }
+  dl { display: flex; margin: 0 0 1.5rem; border-block: 1px solid #b9c9bf; padding: 1rem 0 }
+  dl div { flex: 1 }
+  dt { font-size: .85rem }
+  dd { margin: 0; font-size: 1.6rem; font-weight: 650; font-variant-numeric: tabular-nums }
+  input, button { display: block; width: 100%; padding: .8rem 1rem; font: inherit; border-radius: .7rem }
+  input { margin-top: .4rem; border: 1px solid #73877b; background: white; color: inherit }
+  input:focus { outline: 3px solid #148064 }
+  button { position: fixed; bottom: 1.5rem; width: min(29rem, 100% - 3rem);
+           color: white; background: #12644e; font-weight: 600; border: 0 }
+</style>
+<main>
+  <h1>Keyboard check</h1>
+  <dl>
+    <div><dt>Layout height</dt><dd id="layout"></dd></div>
+    <div><dt>Visible height</dt><dd id="visual"></dd></div>
+  </dl>
+  <label>Test message
+    <input id="message" placeholder="Tap to open the keyboard" autocomplete="off">
+  </label>
+  <p>Can you still see the button at the bottom?</p>
+  <button id="action" type="button">Clear message</button>
+</main>
+<script>
+  function measure() {
+    document.querySelector('#layout').textContent = document.documentElement.clientHeight + ' px';
+    document.querySelector('#visual').textContent = Math.round(visualViewport.height) + ' px';
+  }
+  measure();
+  visualViewport.addEventListener('resize', measure);
+  window.addEventListener('resize', measure);
+  document.querySelector('#action').onclick = () => { document.querySelector('#message').value = ''; };
+</script>
+</html>
