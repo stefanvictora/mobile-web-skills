@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mobile-safari-testing" / "scripts"))
 from iphone import arguments
@@ -15,6 +16,63 @@ def cli(action, *flags):
 
 
 class Actions(unittest.IsolatedAsyncioTestCase):
+    async def test_doctor_only_checks_the_requested_tab_and_never_opens_it(self):
+        import iphone
+        inspector = AsyncMock()
+        pages = [object()]
+        with patch.object(iphone, "safari_pages", return_value=pages), patch.object(
+                iphone, "visible_match", side_effect=[pages[0], None]) as match:
+            report = await iphone.device_report(inspector, "27.1", False, arguments(["doctor"]).url)
+            self.assertEqual(report["safariPages"], 1)
+            self.assertEqual(report["capabilities"]["nativeInput"], "unavailable")
+            self.assertEqual(report["capabilities"]["foregroundTab"], "untested")
+            match.assert_not_awaited()
+            url = arguments(["doctor", "https://example.test"]).url
+            for expected in ("available", "unavailable"):
+                report = await iphone.device_report(inspector, "27.1", True, url)
+                self.assertEqual(report["capabilities"]["foregroundTab"], expected)
+                self.assertEqual(report["capabilities"]["recording"], "untested")
+                match.assert_awaited_with(inspector, pages, "https://example.test/")
+            inspector.open_app.assert_not_called()
+
+    async def test_measure_and_inspect_mid_flow_without_native_services(self):
+        from sequence import STATE, run_steps
+        plan = cli("run", "--viewport", "before", "--watch", "#panel", "--then",
+                   "--inspect", "#form", "--limit", "3", "--then", "--viewport", "after")
+        measure = AsyncMock(side_effect=[{"visible": True, "scroll": {"y": y}} for y in (0, 40, 50)])
+        evaluate = AsyncMock(return_value={"total": 4, "truncated": True, "elements": []})
+        result = await run_steps(plan, None, measure, evaluate)
+        evaluate.assert_awaited_once_with(STATE, plan.url, "#form", 3)
+        before, controls, after = result["steps"]
+        self.assertEqual((before["label"], before["viewport"]["scroll"]["y"]), ("before", 0))
+        self.assertTrue(controls["truncated"])
+        self.assertEqual(after["viewport"]["scroll"]["y"], 40)
+        self.assertEqual(result["after"]["scroll"]["y"], 50)
+        self.assertFalse(any(step["dispatched"] for step in result["steps"]))
+
+    async def test_observations_stop_if_the_tab_or_scope_changed(self):
+        from sequence import run_steps
+        from selector_tap import TapError
+        for flags, code in ((["--viewport", "before"], "tab_changed"), (["--inspect", "#a"], "selector_count")):
+            plan = cli("run", *flags, "--then", "--inspect", "html")
+            evaluate = AsyncMock(return_value={"error": code, "message": "Unavailable"})
+            with self.assertRaises(TapError) as error:
+                await run_steps(plan, None, AsyncMock(return_value={"visible": False}), evaluate)
+            details = error.exception.details
+            self.assertEqual((details["error"], details["step"], details["dispatched"]), (code, 1, False))
+            self.assertLessEqual(evaluate.await_count, 1)
+
+    def test_viewport_pinch_and_observations_match_json_and_inline(self):
+        plan = cli("record", "--out", "clip", "--pinch", "out", "--factor", "1.5", "--then",
+                   "--viewport", "zoomed", "--then", "--inspect", "html", "--limit", "5")
+        self.assertIsNone(plan.steps[0].selector)
+        self.assertTrue(plan.steps[0].touch)
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "actions.json"
+            path.write_text(json.dumps([{"pinch": "out", "factor": 1.5}, {"viewport": "zoomed"},
+                                        {"inspect": "html", "limit": 5}]))
+            self.assertEqual(plan.steps, cli("trace", "--steps", str(path)).steps)
+
     async def test_unconfirmed_text_does_not_continue_typing(self):
         from native_keys import send_keys
         from selector_tap import TapError
@@ -72,6 +130,11 @@ class Actions(unittest.IsolatedAsyncioTestCase):
 
     def test_bad_sequences_fail_before_input_instead_of_overwriting_an_action(self):
         for flags in [
+            ["--viewport", " "],
+            ["--inspect", "html", "--limit", "0"],
+            ["--inspect", "html", "--limit", "501"],
+            ["--inspect", ""],
+            ["--tap", "#a", "--limit", "3"],
             ["--tap", "#a", "--tap", "#b"],
             ["--tap", "#a", "--then", "--drag", "#b"],
             ["--tap", "#a", "--then", "--type", "ü", "--selector", "#field"],

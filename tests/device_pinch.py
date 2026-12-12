@@ -64,9 +64,28 @@ async def check_pair(*options):
         assert (ratio > 1.15 if direction == "out" else ratio < .85), result
 
 
+async def check_zoom_steps():
+    await inspect("""() => {
+        const field = document.createElement('textarea');
+        field.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;font-size:20px';
+        document.body.replaceChildren(field);
+        return true;
+    }""", URL)
+    result = await cli("run", URL, "--viewport", "before", "--then",
+                       "--pinch", "out", "--factor", "1.6", "--then", "--wait", ".6", "--then",
+                       "--viewport", "zoomed", "--then", "--pinch", "in", "--factor", "1.6",
+                       "--then", "--wait", ".6", "--then", "--viewport", "restored")
+    before, zoomed, restored = [s["viewport"]["visual"]["scale"] for s in result["steps"]
+                                if s["type"] == "viewport"]
+    assert zoomed > before * 1.1 and restored < zoomed * .95, (before, zoomed, restored)
+    print("Viewport pinch sequence", before, zoomed, restored, flush=True)
+
+
 async def main():
     await cli("open", URL)
     try:
+        await inspect(PAGE, URL)
+        await check_zoom_steps()
         await inspect(PAGE, URL)
         await check_pair()
         await inspect(MAP, URL)

@@ -1,14 +1,16 @@
+import io
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mobile-safari-testing" / "scripts"))
-from selector_tap import COLORS, TapError, locate_marker, panel_point, pinch_paths
+from selector_tap import COLORS, TapError, locate_marker, panel_point, pinch_paths, prepare_gesture
 
 
-class SelectorMappingTests(unittest.TestCase):
+class SelectorMappingTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.marker = Image.new("RGB", (15, 15))
         draw = ImageDraw.Draw(self.marker)
@@ -42,6 +44,41 @@ class SelectorMappingTests(unittest.TestCase):
             with self.assertRaises(TapError) as failure:
                 locate_marker(image)
             self.assertEqual(failure.exception.details["markers"], count)
+
+    def test_fractional_zoom_can_shift_one_scanline_of_a_single_marker(self):
+        # A blended corner shortens one run, shifting its rounded center by one pixel.
+        self.marker.putpixel((9, 5), (150, 0, 150))
+        for angle in (0, 90, 180, 270):
+            x, y, _ = locate_marker(self.marker.rotate(angle))
+            self.assertLessEqual(max(abs(x - 7), abs(y - 7)), .5)
+
+    async def test_recaptures_missing_marker_before_dispatch_but_never_ambiguous_markers(self):
+        def frame(count):
+            image = Image.new("RGB", (100, 200), "white")
+            for i in range(count):
+                image.paste(self.marker, (9 + i * 50, 20))
+            buf = io.BytesIO()
+            image.save(buf, "PNG")
+            return {"image": buf.getvalue()}
+
+        display = {"currentOrientation": "rot0", "nativeSize": [100, 200], "primary": True}
+        info, capture, hid = AsyncMock(), AsyncMock(), AsyncMock()
+        evaluate = AsyncMock(return_value={"hitTarget": True})
+
+        async def tap():
+            with patch("pymobiledevice3.remote.core_device.device_info.select_display", return_value=display):
+                async with prepare_gesture((info, capture, hid), "https://example.test/", "#button", evaluate) as send:
+                    return await send()
+
+        capture.capture_screenshot.side_effect = [frame(2), frame(1)]
+        with self.assertRaises(TapError):
+            await tap()
+        self.assertEqual(capture.capture_screenshot.await_count, 1)
+        hid.tap.assert_not_awaited()
+        capture.capture_screenshot.side_effect = [frame(0), frame(1)]
+        result = await tap()
+        self.assertTrue(result["dispatched"])
+        hid.tap.assert_awaited_once()
 
     def test_pinch_interpolates_both_fingers_after_panel_rotation(self):
         first, last = (.75, .125), (.25, .875)

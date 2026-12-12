@@ -11,11 +11,13 @@ Run the CLI from the **project under test** so artifacts land in that project. R
 $cli = Join-Path $env:USERPROFILE '.codex/skills/mobile-safari-testing/scripts/iphone.py'
 ```
 
-For a live test, run `uv run --python 3.14 --script $cli doctor` and set `$url` to the page you want to test. Use a staging URL or a dev server listening on an address the phone can reach. In Safari, `localhost` points to the phone. For an existing video, go straight to [Review a recording](#review-a-recording).
+For a live test, set `$url` to the exact page the phone can reach. In Safari, `localhost` points to the phone. Reuse an existing URL or, when available, use `mobile-web-preview` to serve a local app or prototype over Tailscale. For controlled device tests, choose explicit reloads so a rebuild cannot interrupt a gesture. After a successful build, use `reload $url` when the test calls for a fresh page.
+
+For an existing video, go straight to [Review a recording](#review-a-recording).
 
 ## Choose an action
 
-Use `open $url` first. Keep the same URL visible in the foreground. All examples below use the same launcher. If working from this repository, set `$cli = './mobile-safari-testing/scripts/iphone.py'` to test the checkout.
+If the exact page is already visible in Safari, start with the action you need. Otherwise use `open $url`. Keep that URL in the foreground during the test. The commands below are examples you can use independently. To test the checkout, set `$cli = './mobile-safari-testing/scripts/iphone.py'`.
 
 ```powershell
 function Invoke-IPhone { uv run --python 3.14 --script $cli @args }
@@ -24,12 +26,16 @@ Invoke-IPhone inspect $url --interactive
 Invoke-IPhone run $url --tap '#show' --then --visible '#dialog' --then --tap '#close' --then --hidden '#dialog'
 ```
 
+- **Check readiness** with `doctor` when the connection is uncertain. `doctor $url` also checks for the exact visible tab without opening it. In `capabilities`, `untested` means the probe did not exercise that service. Developer Mode alone cannot confirm native input or recording. With Web Inspector alone you can still inspect, measure, or capture a page with `screenshot $url --image page --out page.png`.
 - **Find a target** with `inspect`. Use `--selector '#form'` to scope the search and `--limit 20` to bound the output. Check `total` and `truncated`. Names and roles are inferred from the main document. Custom controls may be missing. A sampled `hittable` point helps diagnose overlays. Re-inspect after layout changes, especially for positional selectors.
 - **Test one gesture** with a standalone command. Use `run` for several steps, `trace` to diagnose events, and `--record NEW_DIR` on either to capture video. Existing `record $url --out NEW_DIR` accepts the same steps. Leave out steps on `record` for manual capture.
 - **Verify an effect** with a condition. A trusted start confirms contact. Check the resulting UI separately, especially when Safari may open a native menu or the app may reject a drop.
 
 | Action | Standalone after the launcher | Step inside `run`, `trace` or `record` |
 | --- | --- | --- |
+| Inspect controls | `inspect $url --selector '#form' --limit 10` | `--inspect '#form' --limit 10` |
+| Measure layout | `viewport $url --watch '#dock'` | `--viewport before --watch '#dock'` |
+| Pinch the viewport | `pinch $url out` | `--pinch out` |
 | Hold | `long-press $url --selector '#message' --duration .8` | `--long-press '#message' --duration .8` |
 | Two quick taps | `double-tap $url --selector '#photo'` | `--double-tap '#photo'` |
 | Tap burst | `tap $url --selector '#like' --count 5 --interval .08` | `--tap '#like' --count 5 --interval .08` |
@@ -50,10 +56,13 @@ Separate actions with `--then`. Keep each action's options in the same step. Cho
 
 ```powershell
 Invoke-IPhone trace $url --type 'Alex' --selector '#name' --then --tap '#save' --then --visible '#saved' --timeout 5
+Invoke-IPhone run $url --watch '#dock' --viewport before --then --tap '#name' --then --focused '#name' --then --viewport focused --then --inspect '#form' --limit 10
 Invoke-IPhone run $url --fast --tap '#plus' --then --wait .06 --then --tap '#minus' --record artifacts/quick
 ```
 
-Use the default mode when a step reveals or moves the next target. Use `--fast` only for targets already visible together. It calibrates every touch before the first input and rechecks the target at dispatch. A change can abort the plan. Host and device overhead affect timing. Read `steps` in the response or `gestures` in a recording timeline. Subtract the previous `endSeconds` from the next `startSeconds` for the actual host gap.
+`--viewport LABEL` captures the current layout and all session-wide `--watch` targets at that step. `--inspect html` lists controls across the document. Both work without native input. Read `steps` in the response or `gestures` in a recording timeline. Focus can precede keyboard animation, so choose the measurement point for the effect under test.
+
+Use the default mode when a step reveals or moves the next target. Use `--fast` only for targets already visible together. It calibrates every touch before the first input and rechecks the target at dispatch. A change can abort the plan. Host and device overhead affect timing. Subtract the previous `endSeconds` from the next `startSeconds` for the actual host gap.
 
 For replay, save a JSON array to `scenario.json`. Each object describes one step with flag names minus the leading dashes. Use numbers for timing and counts.
 

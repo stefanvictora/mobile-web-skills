@@ -46,6 +46,7 @@ class Step:
     interval: float = .1
     to: str | None = None
     value: str | None = None
+    limit: int | None = None
 
     @property
     def condition(self):
@@ -53,7 +54,7 @@ class Step:
 
     @property
     def touch(self):
-        return not self.condition and self.kind not in ("wait", "type", "key")
+        return not self.condition and self.kind not in ("wait", "type", "key", "inspect", "viewport")
 
     @property
     def native(self):
@@ -70,8 +71,9 @@ def tap_options(parser, kind, args):
 
 
 CONDITIONS = ("visible", "hidden", "focused", "stable")
-ACTIONS = CONDITIONS + ("type", "key", "tap", "double_tap", "long_press", "swipe", "pinch", "wait", "drag", "flick", "two_finger_tap")
-OPTIONS = ("selector", "duration", "factor", "axis", "count", "interval", "to", "hold", "timeout")
+ACTIONS = CONDITIONS + ("type", "key", "tap", "double_tap", "long_press", "swipe", "pinch", "wait", "drag",
+                        "flick", "two_finger_tap", "inspect", "viewport")
+OPTIONS = ("selector", "duration", "factor", "axis", "count", "interval", "to", "hold", "timeout", "limit")
 
 
 def finish_step(parser, args, *, required):
@@ -88,10 +90,21 @@ def finish_step(parser, args, *, required):
                "swipe": {"selector", "duration"}, "pinch": {"selector", "duration", "factor", "axis"},
                "drag": {"to", "hold", "duration"}, "wait": set(),
                "flick": {"selector", "duration"}, "two-finger-tap": {"axis"},
-               "type": {"selector"}, "key": set()}
+               "type": {"selector"}, "key": set(), "inspect": {"limit"}, "viewport": set()}
     extra = fields.keys() - {name} - ({"timeout"} if kind in CONDITIONS else allowed[kind])
     if extra:
         parser.error(prefix + f"unexpected options for {kind}: {sorted(extra)}")
+    if kind == "inspect":
+        limit = 50 if args.limit is None else args.limit
+        if not args.inspect.strip() or not 1 <= limit <= 500:
+            parser.error(prefix + "supply a CSS scope and a limit between 1 and 500")
+        args.steps += (Step(kind, args.inspect, None, 0, None, None, limit=limit),)
+        return
+    if kind == "viewport":
+        if not args.viewport.strip():
+            parser.error(prefix + "supply a label for the viewport measurement")
+        args.steps += (Step(kind, None, None, 0, None, None, value=args.viewport),)
+        return
     if kind in ("type", "key"):
         value = fields[name]
         if kind == "type":
@@ -112,7 +125,7 @@ def finish_step(parser, args, *, required):
         return
     count, interval = tap_options(parser, kind, args)
     selector = args.selector if kind in ("swipe", "pinch", "flick") else fields[name]
-    if not selector or not selector.strip():
+    if (selector is None and kind != "pinch") or (selector is not None and not selector.strip()):
         parser.error(prefix + "supply a nonempty CSS selector")
     factor = (args.factor or 2) if kind == "pinch" else None
     axis = (args.axis or "auto") if kind == "pinch" else None
@@ -144,7 +157,9 @@ def add_steps(cmd):
         actions.add_argument("--" + name, action=StepOption, metavar="CSS")
     for name in ("swipe", "flick"):
         actions.add_argument("--" + name, action=StepOption, choices=SWIPE_PATHS)
-    actions.add_argument("--pinch", action=StepOption, choices=("in", "out"))
+    actions.add_argument("--pinch", action=StepOption, choices=("in", "out"), help="pinch the viewport or --selector CSS")
+    actions.add_argument("--inspect", action=StepOption, metavar="CSS", help="inspect controls within a unique scope")
+    actions.add_argument("--viewport", action=StepOption, metavar="LABEL", help="measure viewport and --watch targets here")
     actions.add_argument("--type", action=StepOption, metavar="TEXT", help="type into --selector CSS")
     actions.add_argument("--key", action=StepOption, choices=KEYS)
     actions.add_argument("--wait", action=StepOption, type=duration_seconds, metavar="SECONDS")
@@ -152,6 +167,7 @@ def add_steps(cmd):
         actions.add_argument("--" + condition, action=StepOption, metavar="CSS")
 
     options = cmd.add_argument_group("options for the current step")
+    options.add_argument("--limit", action=StepOption, type=int, help="result limit for --inspect (1-500, default 50)")
     options.add_argument("--selector", action=StepOption, metavar="CSS", help="target for swipe, flick, pinch or type")
     options.add_argument("--timeout", action=StepOption, type=float, help="condition timeout (default 3s, 0 asserts now)")
     options.add_argument("--to", action=StepOption, metavar="CSS", help="drag destination")
@@ -199,8 +215,8 @@ def read_steps(parser, args):
             field = key.replace("-", "_")
             if field not in ACTIONS + OPTIONS or field in fields:
                 parser.error(f"step {i}: invalid option {key}")
-            if field in ("duration", "hold", "wait", "interval", "factor", "count", "timeout"):
-                if type(value) not in (int, float) or (field == "count" and type(value) is not int):
+            if field in ("duration", "hold", "wait", "interval", "factor", "count", "timeout", "limit"):
+                if type(value) not in (int, float) or (field in ("count", "limit") and type(value) is not int):
                     parser.error(f"step {i}: expected numeric {key}")
             elif not isinstance(value, str):
                 parser.error(f"step {i}: expected string {key}")
@@ -215,12 +231,13 @@ def read_steps(parser, args):
 
 def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
-        "Start with open URL, then inspect URL. Use run URL --tap CSS --then --visible CSS for a flow. "
+        "Use inspect URL on a visible tab or open URL to bring up the page. Use run URL --tap CSS --then --visible CSS for a flow. "
         "Add --events for diagnosis or --record NEW_DIR for video."))
     parser.add_argument("--udid", default=os.environ.get("PYMOBILEDEVICE3_UDID"),
                         help="USB device when several are connected")
     commands = parser.add_subparsers(dest="action", required=True)
-    commands.add_parser("doctor", help="check the USB device, Web Inspector and Developer Mode")
+    doctor = commands.add_parser("doctor", help="check USB, Web Inspector, Developer Mode and optionally a visible URL")
+    doctor.add_argument("url", nargs="?", type=parse_url, help="check the foreground tab without opening a page")
     review = commands.add_parser("review", help="make timestamped frames from a local MOV or MP4")
     review.add_argument("video", type=Path)
     review.add_argument("--out", type=Path, required=True, metavar="NEW_DIR")

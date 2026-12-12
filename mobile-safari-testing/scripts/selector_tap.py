@@ -55,10 +55,14 @@ def locate_marker(image, *, endpoint=False):
                 if all(max(abs(a - b) for a, b in zip(samples[(i+turns) % 4], color)) <= 55
                        for i, color in enumerate(CARDINALS)):
                     candidates.add((x, cy, turns))
-    if len(candidates) != 1:
-        raise TapError("calibration_failed", "Expected one visible calibration marker on the device.",
-                       markers=len(candidates))
-    return candidates.pop()
+    if candidates:
+        # Fractional zoom can shift the rounded center by one pixel between
+        # scanlines. Separate markers cannot fit inside this 2x2 pixel box.
+        xs, ys, rotations = zip(*candidates)
+        if len(set(rotations)) == 1 and max(xs) - min(xs) <= 1 and max(ys) - min(ys) <= 1:
+            return (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2, rotations[0]
+    raise TapError("calibration_failed", "Expected one visible calibration marker on the device.",
+                   markers=len(candidates))
 
 
 def panel_point(image, display, *, endpoint=False):
@@ -218,11 +222,19 @@ async def prepare_gesture(services, url, selector, evaluate_phase, *, direction=
     try:
         prepared = await phase("prepare")
         display = select_display(await info.get_display_info())
-        reply = await capture.capture_screenshot(display.get("uniqueId"))
-        with Image.open(io.BytesIO(reply["image"])) as image:
-            point = await asyncio.to_thread(panel_point, image, display)
-            if direction or gesture == "drag":
-                end = await asyncio.to_thread(panel_point, image, display, endpoint=True)
+        # A frame can precede Safari painting the markers. Retry the frame once,
+        # before any input, and always resolve both endpoints from the same frame.
+        for attempt in range(2):
+            reply = await capture.capture_screenshot(display.get("uniqueId"))
+            try:
+                with Image.open(io.BytesIO(reply["image"])) as image:
+                    point = await asyncio.to_thread(panel_point, image, display)
+                    if direction or gesture == "drag":
+                        end = await asyncio.to_thread(panel_point, image, display, endpoint=True)
+                break
+            except TapError as exc:
+                if attempt or exc.details["error"] != "calibration_failed" or exc.details.get("markers") != 0:
+                    raise
         result = {"selector": selector, **prepared}
         if gesture == "drag":
             result.update(input="native-panel-drag", to=step.to, hold=step.hold, duration=duration)

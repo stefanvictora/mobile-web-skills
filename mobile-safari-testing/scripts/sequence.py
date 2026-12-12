@@ -14,6 +14,13 @@ TRACE = Path(__file__).with_name("trace.js").read_text(encoding="utf-8")
 STATE = Path(__file__).with_name("state.js").read_text(encoding="utf-8")
 
 
+async def inspect_controls(evaluate, url, selector, limit):
+    report = await evaluate(STATE, url, selector, limit)
+    if "error" in report:
+        raise TapError(**report)
+    return report
+
+
 async def wait_for_target(step, url, evaluate):
     clock = asyncio.get_running_loop().time
     deadline = clock() + step.duration
@@ -123,11 +130,23 @@ class Sequence:
             except TapError as exc:
                 raise self.failure(exc)
             except (Exception, asyncio.CancelledError) as exc:
-                sent = False if self.start is None else (True if self.end is not None else None)
+                sent = False if not step.native or self.start is None else (True if self.end is not None else None)
                 raise self.failure(TapError("step_failed", str(exc) or "Interrupted", dispatched=sent)) from exc
             self.results.append({**result, "type": step.kind, "startSeconds": self.start, "endSeconds": self.end})
 
     async def perform(self, step, services):
+        if step.kind == "inspect":
+            self.begin()
+            report = await inspect_controls(self.evaluate, self.args.url, step.selector, step.limit)
+            self.finish()
+            return {"selector": step.selector, **report, "dispatched": False}
+        if step.kind == "viewport":
+            self.begin()
+            metrics = await self.measure()
+            if not metrics["visible"]:
+                raise TapError("tab_changed", "Bring the exact test URL to the foreground.")
+            self.finish()
+            return {"label": step.value, "viewport": metrics, "dispatched": False}
         if step.kind in ("type", "key"):
             token = "__iphone_keys_" + uuid.uuid4().hex
 

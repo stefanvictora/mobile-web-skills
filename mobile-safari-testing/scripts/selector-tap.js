@@ -33,6 +33,16 @@ function selectorGesture(url, selector, key, action, colors, direction, factor, 
   }
   const hit = (x, y) => document.elementFromPoint(x, y);
   const identify = node => node ? node.localName + (node.id ? '#' + node.id : '') : null;
+  // Safari can report an internal editing node for a contact on a textarea.
+  const containsContact = node => {
+    while (node) {
+      if (el.contains(node)) return true;
+      const root = node.getRootNode();
+      if (!(root instanceof ShadowRoot)) return false;
+      node = root.host;
+    }
+    return false;
+  };
   const viewport = window.visualViewport;
   const pinch = direction === 'in' || direction === 'out';
   const startEvent = pinch ? 'touchstart' : 'pointerdown';
@@ -164,7 +174,7 @@ function selectorGesture(url, selector, key, action, colors, direction, factor, 
       if (session.receipt || !event.isTrusted) return;
       if (pinch && event.touches.length === 2) {
         const contacts = Array.from(event.touches, touch => ({
-          target: identify(touch.target), hitTarget: el.contains(touch.target), id: touch.identifier,
+          target: identify(touch.target), hitTarget: containsContact(touch.target), id: touch.identifier,
           clientX: touch.clientX, clientY: touch.clientY,
         }));
         session.receipt = {event: event.type, trusted: true, contacts, hitTarget: contacts.every(c => c.hitTarget)};

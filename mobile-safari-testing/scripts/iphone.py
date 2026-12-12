@@ -23,7 +23,7 @@ from pymobiledevice3.services.web_protocol.session_protocol import SessionProtoc
 from pymobiledevice3.services.webinspector import SAFARI, WebinspectorService, WirTypes
 from pymobiledevice3.usbmux import list_devices
 from selector_tap import TapError, selector_gesture
-from sequence import STATE, run_plan, run_steps
+from sequence import inspect_controls, run_plan, run_steps
 from commands import arguments
 from native_keys import FOCUS
 from swipe import PATHS as SWIPE_PATHS, observe_after, swipe
@@ -263,6 +263,20 @@ async def capture(target, udid, url, metrics, out, kind, field=None):
             "kind": kind, "width": size[0], "height": size[1], "bytes": png_bytes}
 
 
+async def device_report(inspector, ios, developer, url):
+    # Do not send input or start a recording as a side effect of discovery.
+    pages = await safari_pages(inspector)
+    tab = "untested"
+    if url:
+        tab = "available" if await visible_match(inspector, pages, url) else "unavailable"
+    native = "untested" if developer else "unavailable"
+    return {"ios": ios, "usb": True, "webInspector": True,
+            "developerMode": developer, "safariPages": len(pages),
+            "capabilities": {"webInspector": "available", "foregroundTab": tab,
+                             "nativeInput": native, "deviceScreenshot": native,
+                             "recording": native}}
+
+
 async def run(args):
     if args.action == "review":
         from video_review import review_file
@@ -281,9 +295,7 @@ async def run(args):
         async with closing_service(WebinspectorService(device)) as inspector:
             await inspector.connect()
             if args.action == "doctor":
-                pages = await safari_pages(inspector)
-                return {"ios": device.product_version, "usb": True, "webInspector": True,
-                        "developerMode": developer, "safariPages": len(pages)}
+                return await device_report(inspector, device.product_version, developer, args.url)
             item = await get_tab(inspector, args.url, args.action in ("open", "keyboard"))
             async with attached(inspector, item) as target:
                 if args.action == "reload":
@@ -301,9 +313,7 @@ async def run(args):
                     return await evaluate(target, measurement)
 
                 if args.action == "inspect":
-                    report = await evaluate_phase(STATE, args.url, args.selector, args.limit)
-                    if "error" in report:
-                        raise TapError(**report)
+                    report = await inspect_controls(evaluate_phase, args.url, args.selector, args.limit)
                     return {**result, **report}
 
                 if args.action in ("swipe", "pinch"):
