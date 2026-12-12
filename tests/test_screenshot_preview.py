@@ -37,9 +37,12 @@ class ScreenshotPreviewTests(unittest.IsolatedAsyncioTestCase):
                         result = await iphone.capture(target, "device", "https://example.test/", metrics,
                                                       out, kind, "#email")
                     preview = out.with_suffix(".preview.jpg")
-                    self.assertEqual(result["path"], str(out))
-                    self.assertEqual(result["preview"], {"path": str(preview), "width": expected[0],
-                                                         "height": expected[1], "bytes": preview.stat().st_size})
+                    # Windows runners can supply an 8.3 alias for TEMP. capture returns resolved paths.
+                    self.assertEqual(result["path"], str(out.resolve()))
+                    self.assertEqual(result["preview"], {
+                        "path": str(preview.resolve()), "width": expected[0],
+                        "height": expected[1], "bytes": preview.stat().st_size,
+                    })
                     self.assertEqual(out.read_bytes(), png)
                     with Image.open(preview) as jpeg:
                         self.assertEqual((jpeg.format, jpeg.size), ("JPEG", expected))
