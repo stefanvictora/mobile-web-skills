@@ -15,6 +15,17 @@ def cli(action, *flags):
 
 
 class Actions(unittest.IsolatedAsyncioTestCase):
+    async def test_standalone_wait_works_without_a_touch_session_or_sequence_options(self):
+        from sequence import run_steps
+        plan = cli("wait", "--hidden", "#loader")
+
+        async def sample(*args):
+            return {"visible": False} if args else {"visible": True}
+
+        result = await run_steps(plan, None, sample, sample)
+        self.assertEqual(result["completedSteps"], 1)
+        self.assertEqual(result["steps"][0]["type"], "hidden")
+
     def test_json_duplicate_keys_cannot_silently_change_the_requested_target(self):
         with tempfile.TemporaryDirectory() as work:
             path = Path(work) / "actions.json"

@@ -93,7 +93,7 @@ class Sequence:
                 self.keyboard = await stack.enter_async_context(session)
                 self.keyboard_id = await self.keyboard.create_keyboard_service()
             prepared = {}
-            if self.args.fast:
+            if getattr(self.args, "fast", False):
                 for self.index, step in enumerate(self.args.steps, 1):
                     if not step.touch:
                         continue
