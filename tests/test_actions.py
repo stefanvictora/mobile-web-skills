@@ -5,15 +5,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mobile-safari-testing" / "scripts"))
 from iphone import arguments
 
 
 def cli(action, *flags):
-    with patch.object(sys, "argv", ["iphone.py", action, "https://example.test/", *flags]):
-        return arguments()
+    return arguments([action, "https://example.test/", *flags])
 
 
 class Actions(unittest.IsolatedAsyncioTestCase):

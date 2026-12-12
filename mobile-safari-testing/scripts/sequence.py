@@ -42,16 +42,14 @@ async def wait_for_target(step, url, evaluate):
 
 
 class Sequence:
-    def __init__(self, args, udid, measure, evaluate, clock):
+    def __init__(self, args, measure, evaluate, clock):
         self.args = args
-        self.udid = udid
         self.measure = measure
         self.evaluate = evaluate
         self.clock = clock
         self.results = []
         self.index = 0
         self.attempt = self.start = self.end = None
-
         self.trace = {}
 
     @asynccontextmanager
@@ -168,7 +166,7 @@ class Sequence:
 async def run_steps(args, udid, measure, evaluate):
     clock = asyncio.get_running_loop().time
     origin = clock()
-    sequence = Sequence(args, udid, measure, evaluate, lambda: clock() - origin)
+    sequence = Sequence(args, measure, evaluate, lambda: clock() - origin)
     async with AsyncExitStack() as stack:
         rsd = None
         if any(s.native for s in args.steps):

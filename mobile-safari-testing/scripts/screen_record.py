@@ -115,7 +115,7 @@ async def record(args, udid, ios, measure, evaluate_phase):
     clock = asyncio.get_running_loop().time
     capture = VideoCapture()
     samples = []
-    sequence = Sequence(args, udid, measure, evaluate_phase, lambda: clock() - capture.first_received)
+    sequence = Sequence(args, measure, evaluate_phase, lambda: clock() - capture.first_received)
     gestures = sequence.results
 
     async def sample():
