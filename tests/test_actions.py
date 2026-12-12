@@ -17,6 +17,28 @@ def cli(action, *flags):
 
 
 class Actions(unittest.IsolatedAsyncioTestCase):
+    def test_flick_and_two_finger_tap_use_short_distinct_gestures(self):
+        plan = cli("run", "--flick", "up", "--selector", "#list", "--then", "--two-finger-tap", "#map")
+        self.assertEqual([(s.kind, s.direction, s.duration) for s in plan.steps],
+                         [("flick", "up", .1), ("two-finger-tap", "in", .05)])
+        self.assertEqual(cli("two-finger-tap", "--selector", "#map").steps[0], plan.steps[1])
+
+    async def test_drag_holds_then_moves_one_continuous_contact_to_destination(self):
+        step, = cli("drag", "--from", "#a", "--to", "#b", "--hold", ".01", "--duration", ".02").steps
+        from selector_tap import send_drag
+        from pymobiledevice3.remote.core_device.hid_service import DIGITIZER_EVENT_START, DIGITIZER_EVENT_END
+        events = []
+
+        class Panel:
+            async def send_digitizer(self, x, y, event):
+                events.append((event, x, y))
+
+        await send_drag(Panel(), step, (.1, .2), (.7, .8))
+        self.assertEqual(events[0], (DIGITIZER_EVENT_START, .1, .2))
+        self.assertEqual(events[-1], (DIGITIZER_EVENT_END, .7, .8))
+        self.assertTrue(any(.1 < x < .7 for _, x, y in events))
+        self.assertEqual(sum(event == DIGITIZER_EVENT_START for event, x, y in events), 1)
+
     def test_fast_targets_are_explicit_and_opt_in(self):
         plan = cli("run", "--fast", "--tap", "#first", "--then", "--tap", "#second")
         self.assertTrue(plan.fast)

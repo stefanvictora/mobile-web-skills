@@ -1,4 +1,4 @@
-function selectorGesture(url, selector, key, action, colors, direction, factor, axis, count = 1) {
+function selectorGesture(url, selector, key, action, colors, direction, factor, axis, count = 1, to = null) {
   const state = window[key];
   if (action === 'cleanup') {
     state?.cleanup();
@@ -19,6 +19,18 @@ function selectorGesture(url, selector, key, action, colors, direction, factor, 
       !el.checkVisibility({opacityProperty: true, visibilityProperty: true}))
     return fail('target_unavailable', 'The selected element is hidden, disabled or inert.');
 
+  let destination;
+  if (to) {
+    let targets;
+    try { targets = document.querySelectorAll(to); }
+    catch { return fail('invalid_selector', 'Invalid drag destination.', {to}); }
+    if (targets.length !== 1)
+      return fail('selector_count', 'Expected one destination.', {to, count: targets.length});
+    destination = targets[0];
+    if (destination === el || destination.matches(':disabled') || destination.closest('[inert]') ||
+        !destination.checkVisibility({opacityProperty: true, visibilityProperty: true}))
+      return fail('target_unavailable', 'Choose a distinct visible destination.', {to});
+  }
   const hit = (x, y) => document.elementFromPoint(x, y);
   const identify = node => node ? node.localName + (node.id ? '#' + node.id : '') : null;
   const viewport = window.visualViewport;
@@ -45,13 +57,15 @@ function selectorGesture(url, selector, key, action, colors, direction, factor, 
     }
     state.markers.length = 0;
     if (action === 'park') return true;
+    if (to && (state.destination !== destination || !destination.contains(hit(state.end.x, state.end.y))))
+      return fail('target_moved', 'Drag destination changed.', {to});
     if (!state.path.every(hittable))
       return fail('target_moved', 'The selected gesture is no longer hittable.', {blocker});
     window.addEventListener(startEvent, state.observe, {capture: true, passive: true});
     return {ready: true};
   }
 
-  const visibleRects = () => Array.from(el.getClientRects(), rect => ({
+  const visibleRects = (node = el) => Array.from(node.getClientRects(), rect => ({
     left: Math.max(rect.left, viewport.offsetLeft), top: Math.max(rect.top, viewport.offsetTop),
     right: Math.min(rect.right, viewport.offsetLeft + viewport.width),
     bottom: Math.min(rect.bottom, viewport.offsetTop + viewport.height),
@@ -60,7 +74,7 @@ function selectorGesture(url, selector, key, action, colors, direction, factor, 
     left: viewport.offsetLeft, top: viewport.offsetTop,
     right: viewport.offsetLeft + viewport.width, bottom: viewport.offsetTop + viewport.height,
   }] : visibleRects();
-  if (!rects.length) {
+  if (!rects.length && !to) {
     el.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
     rects = visibleRects();
   }
@@ -79,7 +93,7 @@ function selectorGesture(url, selector, key, action, colors, direction, factor, 
     let axes = [pinch ? axis : swipeAxis];
     if (axis === 'auto') axes = width >= height ? ['horizontal', 'vertical'] : ['vertical', 'horizontal'];
     let samples = [0, .25, .5, .75, 1];
-    if (pinch) {
+    if (pinch && factor) {
       const inset = (1 - 1 / factor) / 2;
       samples = [0, inset / 2, inset, .5, 1 - inset, 1 - inset / 2, 1];
     }
@@ -110,6 +124,21 @@ function selectorGesture(url, selector, key, action, colors, direction, factor, 
     return fail(blocker ? 'target_obscured' : 'target_unavailable', 'No usable gesture fits the visible target.', {blocker});
   }
 
+  let drop;
+  if (to) {
+    for (const rect of visibleRects(destination)) {
+      for (const [p] of candidates(rect)) {
+        if (destination.contains(hit(p.x, p.y)) &&
+            Math.hypot(path[0].x - p.x, path[0].y - p.y) * viewport.scale >= 18) {
+          drop = p;
+          break;
+        }
+      }
+      if (drop) break;
+    }
+    if (!drop) return fail('target_unavailable', 'Both drag targets must be visible and hittable.', {to});
+  }
+
   function placeMarker(point, palette) {
     const marker = document.createElement('canvas');
     session.markers.push({...point, marker});
@@ -130,7 +159,7 @@ function selectorGesture(url, selector, key, action, colors, direction, factor, 
     marker.style.setProperty('top', (point.y - origin.top - origin.height / 2) + 'px', 'important');
   }
   const session = {
-    path, el, markers: [], geometry: JSON.stringify(geometry()), receipt: null, taps: [],
+    path, el, destination, end: drop, markers: [], geometry: JSON.stringify(geometry()), receipt: null, taps: [],
     observe(event) {
       if (session.receipt || !event.isTrusted) return;
       if (pinch && event.touches.length === 2) {
@@ -163,8 +192,8 @@ function selectorGesture(url, selector, key, action, colors, direction, factor, 
   const start = path[0];
   placeMarker(start, colors);
   const result = {clientPoint: [start.x, start.y]};
-  if (direction) {
-    const end = path.at(-1);
+  if (direction || to) {
+    const end = drop ?? path.at(-1);
     placeMarker(end, colors.with(4, '#00ff00'));
     if (pinch) return {axis: start.x === end.x ? 'vertical' : 'horizontal',
       clientSpan: [[start.x, start.y], [end.x, end.y]]};

@@ -93,6 +93,27 @@ def pinch_paths(first, last, direction, factor):
     return (*first, *near_first), (*last, *near_last)
 
 
+async def send_drag(hid, step, start, end):
+    from pymobiledevice3.remote.core_device.hid_service import (
+        DIGITIZER_EVENT_START, DIGITIZER_EVENT_POSITION, DIGITIZER_EVENT_END,
+    )
+
+    x, y = start
+    await hid.send_digitizer(x, y, DIGITIZER_EVENT_START)
+    try:
+        await asyncio.sleep(step.hold)
+        clock = asyncio.get_running_loop().time
+        origin = clock()
+        frames = max(2, round(step.duration * 60))
+        for i in range(1, frames + 1):
+            t = i / frames
+            await asyncio.sleep(max(0, origin + step.duration * t - clock()))
+            x, y = (a + (b - a) * t for a, b in zip(start, end))
+            await hid.send_digitizer(x, y, DIGITIZER_EVENT_POSITION)
+    finally:
+        await hid.send_digitizer(x, y, DIGITIZER_EVENT_END)
+
+
 @asynccontextmanager
 async def touch_services(rsd):
     from pymobiledevice3.remote.core_device.device_info import DeviceInfoService
@@ -119,10 +140,11 @@ async def prepare_gesture(services, url, selector, evaluate_phase, *, direction=
 
     info, capture, hid = services
     key = "__iphone_gesture_" + uuid.uuid4().hex
-    gesture = "pinch" if factor is not None else ("swipe" if direction else "tap")
+    gesture = step.kind if step else "pinch" if factor is not None else ("swipe" if direction else "tap")
 
     async def phase(action):
-        value = await evaluate_phase(SCRIPT, url, selector, key, action, COLORS, direction, factor, axis, step.count if step else 1)
+        value = await evaluate_phase(SCRIPT, url, selector, key, action, COLORS, direction, factor, axis,
+                                     step.count if step else 1, step.to if step else None)
         if isinstance(value, dict) and "error" in value:
             raise TapError(**value)
         return value
@@ -134,8 +156,19 @@ async def prepare_gesture(services, url, selector, evaluate_phase, *, direction=
             if on_dispatch is not None:
                 on_dispatch()
             dispatched = None  # The device may receive the command even if this await fails.
-            if gesture == "pinch":
+            if gesture == "two-finger-tap":
+                from pymobiledevice3.remote.core_device.hid_service import DIGITIZER_EVENT_START, DIGITIZER_EVENT_END
+                await hid.send_digitizer(*point, DIGITIZER_EVENT_START, second=tuple(end))
+                try:
+                    await asyncio.sleep(duration)
+                finally:
+                    await hid.send_digitizer(*point, DIGITIZER_EVENT_END, second=tuple(end))
+            elif gesture == "drag":
+                await send_drag(hid, step, point, end)
+            elif gesture == "pinch":
                 await hid.drag(*first, second=second, duration=duration)
+            elif gesture == "flick":
+                await hid.drag(*point, *end, steps=6, duration=duration)
             elif direction:
                 await hid.drag(*point, *end, duration=duration)
             elif step and step.count > 1:
@@ -178,10 +211,12 @@ async def prepare_gesture(services, url, selector, evaluate_phase, *, direction=
         reply = await capture.capture_screenshot(display.get("uniqueId"))
         with Image.open(io.BytesIO(reply["image"])) as image:
             point = await asyncio.to_thread(panel_point, image, display)
-            if direction:
+            if direction or gesture == "drag":
                 end = await asyncio.to_thread(panel_point, image, display, endpoint=True)
         result = {"selector": selector, **prepared}
-        if direction:
+        if gesture == "drag":
+            result.update(input="native-panel-drag", to=step.to, hold=step.hold, duration=duration)
+        elif direction:
             result.update(input=f"native-panel-{gesture}", direction=direction, duration=duration,
                           orientation=display["currentOrientation"], before=await measure())
         else:

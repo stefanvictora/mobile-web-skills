@@ -14,9 +14,10 @@ FIXTURE = """() => {
     for (const el of document.querySelectorAll('button'))
         el.style.cssText = 'touch-action:none;user-select:none;-webkit-touch-callout:none;width:38vw;height:18vh;margin:4vw';
     window.events = [];
-    for (const type of ['pointerdown', 'pointerup'])
+    for (const type of ['pointerdown', 'pointerup', 'pointercancel'])
         window.addEventListener(type, e => {
-            if (e.isTrusted) events.push([type, document.elementFromPoint(e.clientX,e.clientY)?.id, e.timeStamp]);
+            if (e.isTrusted) events.push([type, type === 'pointerdown' ? e.target.id :
+                document.elementFromPoint(e.clientX,e.clientY)?.id, e.timeStamp, e.clientX, e.clientY]);
         }, true);
     return true;
 }"""
@@ -40,7 +41,13 @@ async def main():
         events = await inspect("() => events.slice(-4)", URL)
         assert [e[1] for e in events] == ["a", "a", "b", "b"], events
         assert 45 <= events[2][2] - events[1][2] < 500, events
-        print(events, flush=True)
+        print("fast", events, flush=True)
+        result = await cli("run", URL, "--drag", "#a", "--to", "#b", "--hold", ".2", "--duration", ".3",
+                           "--then", "--two-finger-tap", "#b", "--then", "--flick", "up", "--selector", "#a")
+        print(result["steps"], flush=True)
+        drag = await inspect("() => events.slice(12,14)", URL)
+        assert [e[1] for e in drag] == ["a", "b"] and drag[1][2] - drag[0][2] >= 440, drag
+        print("drag", drag, flush=True)
     finally:
         await cli("reload", URL)
 

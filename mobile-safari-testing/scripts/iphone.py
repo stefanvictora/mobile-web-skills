@@ -83,6 +83,7 @@ class Step:
     hold: float = .05
     count: int = 1
     interval: float = .1
+    to: str | None = None
 
 
 def tap_options(parser, kind, args):
@@ -94,8 +95,8 @@ def tap_options(parser, kind, args):
     return count, .1 if args.interval is None else args.interval
 
 
-ACTIONS = ("tap", "double_tap", "long_press", "swipe", "pinch", "wait")
-OPTIONS = ("selector", "duration", "factor", "axis", "count", "interval")
+ACTIONS = ("tap", "double_tap", "long_press", "swipe", "pinch", "wait", "drag", "flick", "two_finger_tap")
+OPTIONS = ("selector", "duration", "factor", "axis", "count", "interval", "to", "hold")
 
 
 def finish_step(parser, args, *, required):
@@ -110,7 +111,8 @@ def finish_step(parser, args, *, required):
     kind = name.replace("_", "-")
     allowed = {"tap": {"count", "interval"}, "double-tap": {"interval"}, "long-press": {"duration"},
                "swipe": {"selector", "duration"}, "pinch": {"selector", "duration", "factor", "axis"},
-               "wait": set()}
+               "drag": {"to", "hold", "duration"}, "wait": set(),
+               "flick": {"selector", "duration"}, "two-finger-tap": {"axis"}}
     extra = fields.keys() - {name} - allowed[kind]
     if extra:
         parser.error(prefix + f"unexpected options for {kind}: {sorted(extra)}")
@@ -118,13 +120,24 @@ def finish_step(parser, args, *, required):
         args.steps += (Step(kind, None, None, args.wait, None, None),)
         return
     count, interval = tap_options(parser, kind, args)
-    selector = args.selector if kind in ("swipe", "pinch") else fields[name]
+    selector = args.selector if kind in ("swipe", "pinch", "flick") else fields[name]
     if not selector or not selector.strip():
         parser.error(prefix + "supply a nonempty CSS selector")
     factor = (args.factor or 2) if kind == "pinch" else None
     axis = (args.axis or "auto") if kind == "pinch" else None
     hold = (args.duration or .8) if kind == "long-press" else .05
-    args.steps += (Step(kind, selector, args.swipe or args.pinch, args.duration or .3, factor, axis, hold, count, interval),)
+    if kind == "drag":
+        if not (args.to or "").strip() or args.to == selector:
+            parser.error(prefix + "drag requires a distinct --to CSS target")
+        hold = .5 if args.hold is None else args.hold
+        if not 0 <= hold <= 12:
+            parser.error("--hold must be between 0 and 12 seconds")
+    direction = args.swipe or args.flick or args.pinch
+    duration = args.duration or (.1 if kind == "flick" else .3)
+    if kind == "two-finger-tap":
+        direction, duration, axis = "in", .05, args.axis or "auto"
+    args.steps += (Step(kind, selector, direction, duration, factor, axis,
+                        hold, count, interval, args.to),)
 
 
 class NextStep(argparse.Action):
@@ -151,7 +164,7 @@ def read_steps(parser, args):
             field = key.replace("-", "_")
             if field not in ACTIONS + OPTIONS or field in fields:
                 parser.error(f"step {i}: invalid option {key}")
-            if field in ("duration", "wait", "interval", "factor", "count"):
+            if field in ("duration", "hold", "wait", "interval", "factor", "count"):
                 if type(value) not in (int, float) or (field == "count" and type(value) is not int):
                     parser.error(f"step {i}: expected numeric {key}")
             elif not isinstance(value, str):
@@ -185,6 +198,9 @@ def arguments(argv=None):
         "run": "execute steps on one device connection, optionally record them",
         "record": "record a short device video with a frame sheet and viewport measurements",
         "tap": "perform a native screen tap on a CSS selector or normalized panel coordinates",
+        "drag": "hold and drag between two visible CSS targets",
+        "flick": "quick swipe on a CSS target (default 0.1 seconds)",
+        "two-finger-tap": "tap a CSS target with two stationary fingers",
         "double-tap": "tap a CSS target twice",
         "long-press": "hold a finger on a CSS target (default 0.8 seconds)",
         "swipe": "swipe one finger across the foreground test tab",
@@ -204,11 +220,24 @@ def arguments(argv=None):
             cmd.set_defaults(steps=())
             cmd.add_argument("--tap", metavar="CSS", help="tap this selector")
             cmd.add_argument("--double-tap", metavar="CSS")
+            cmd.add_argument("--two-finger-tap", metavar="CSS")
+            cmd.add_argument("--flick", choices=SWIPE_PATHS)
             cmd.add_argument("--long-press", metavar="CSS")
             cmd.add_argument("--swipe", choices=SWIPE_PATHS, help="swipe on --selector")
             cmd.add_argument("--pinch", choices=("in", "out"), help="pinch on --selector")
             cmd.add_argument("--then", action=NextStep, nargs=0, help="start the next step")
             cmd.add_argument("--seconds", type=float, default=3, help="seconds after the final gesture, or total if manual (0.25 to 12)")
+        if action == "two-finger-tap":
+            cmd.add_argument("--selector", dest="two_finger_tap", required=True, metavar="CSS")
+            cmd.add_argument("--axis", choices=("auto", "horizontal", "vertical"))
+        if action == "flick":
+            cmd.add_argument("flick", choices=SWIPE_PATHS)
+            cmd.add_argument("--selector", required=True, metavar="CSS")
+            cmd.add_argument("--duration", type=duration_seconds)
+        if action == "drag" or sequence:
+            cmd.add_argument("--drag" if sequence else "--from", dest="drag", required=not sequence, metavar="CSS")
+            cmd.add_argument("--to", required=not sequence, metavar="CSS")
+            cmd.add_argument("--hold", type=float, help="seconds held before moving (default 0.5)")
         if action == "keyboard":
             cmd.add_argument("--field", required=True, metavar="CSS")
         if action in ("keyboard", "screenshot"):
@@ -242,10 +271,16 @@ def arguments(argv=None):
             cmd.add_argument("--factor", type=pinch_factor, help="ratio of wide to narrow pinch spacing (default: 2)")
             cmd.add_argument("--axis", choices=("auto", "horizontal", "vertical"),
                              help="axis of finger travel (auto prefers the longer visible dimension)")
-        if action in ("swipe", "pinch", "run", "record"):
+        if action in ("swipe", "pinch", "drag", "run", "record"):
             cmd.add_argument("--duration", type=duration_seconds, metavar="SECONDS",
                              help="drag time in seconds (default: 0.3, maximum: 12)")
     args = parser.parse_args(argv)
+    if args.action in ("drag", "two-finger-tap", "flick"):
+        args.steps = ()
+        for field in ACTIONS + OPTIONS:
+            if not hasattr(args, field):
+                setattr(args, field, None)
+        finish_step(parser, args, required=True)
     if args.action in ("tap", "double-tap"):
         count, interval = tap_options(parser, args.action, args)
         if count > 1 and not (args.selector or "").strip():
@@ -517,7 +552,8 @@ async def run(args):
     udid = devices[0].serial
     async with await create_using_usbmux(serial=udid, connection_type="USB", pair_timeout=12) as device:
         developer = await device.get_developer_mode_status()
-        needs_native = args.action in ("run", "record", "long-press", "double-tap", "tap", "swipe", "pinch") or (getattr(args, "out", None) and args.image == "device")
+        needs_native = bool(getattr(args, "steps", ())) or args.action in ("record", "tap", "swipe", "pinch") or (
+            getattr(args, "out", None) and args.image == "device")
         if needs_native and not developer:
             raise ValueError("Developer Mode is off. Enable it for native input or full device PNGs. "
                              "Use --image page for a WebKit-only PNG.")
@@ -560,8 +596,10 @@ async def run(args):
                     from screen_record import record
                     return await record(args, udid, device.product_version, measure, evaluate_phase)
                 if getattr(args, "steps", None):
-                    return {**result, **await selector_gesture(udid, args.url, args.selector, evaluate_phase,
-                                                              step=args.steps[0])}
+                    step = args.steps[0]
+                    return {**result, **await selector_gesture(udid, args.url, step.selector, evaluate_phase,
+                                                              step=step, measure=measure, direction=step.direction,
+                                                              duration=step.duration, axis=step.axis)}
                 if args.action == "tap":
                     await native(udid, "core-device", "hid", "tap", str(args.x), str(args.y))
                     return {**result, "input": "native-panel-tap", "point": [args.x, args.y]}
