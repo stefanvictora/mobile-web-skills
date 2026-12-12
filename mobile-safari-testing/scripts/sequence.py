@@ -1,5 +1,6 @@
 """Run a plan against one attached Safari tab, optionally on the video clock."""
 import asyncio
+import copy
 import uuid
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
@@ -186,3 +187,40 @@ async def run_steps(args, udid, measure, evaluate):
     except Exception as exc:
         result["observationError"] = str(exc)
     return result
+
+
+async def run_plan(args, udid, ios, measure, evaluate, reset):
+    async def once(plan):
+        if plan.out:
+            from screen_record import record
+            return await record(plan, udid, ios, measure, evaluate)
+        return await run_steps(plan, udid, measure, evaluate)
+
+    if args.repeat == 1:
+        return await once(args)
+    if args.out:
+        args.out.mkdir(parents=True, exist_ok=False)
+    runs = []
+    failed = 0
+    for number in range(1, args.repeat + 1):
+        plan = copy.copy(args)
+        if args.out:
+            plan.out = args.out / f"run-{number:03}"
+        try:
+            if number > 1 and not args.keep_state:
+                await reset()
+            report = await once(plan)
+            runs.append({"run": number, "passed": True, **report})
+        except TapError as exc:
+            failed += 1
+            runs.append({"run": number, "passed": False, **exc.details})
+            if args.stop_on_failure or exc.details["dispatched"] is None:
+                break
+        except Exception as exc:
+            failed += 1
+            runs.append({"run": number, "passed": False, "error": type(exc).__name__, "message": str(exc)})
+            break
+    summary = {"requested": args.repeat, "passed": len(runs) - failed, "failed": failed, "runs": runs}
+    if failed:
+        raise TapError("scenario_failed", f"{failed} of {len(runs)} runs failed.", dispatched=None, **summary)
+    return summary

@@ -27,7 +27,7 @@ from pymobiledevice3.services.web_protocol.session_protocol import SessionProtoc
 from pymobiledevice3.services.webinspector import SAFARI, WebinspectorService, WirTypes
 from pymobiledevice3.usbmux import list_devices
 from selector_tap import TapError, selector_gesture
-from sequence import STATE, run_steps
+from sequence import STATE, run_plan, run_steps
 from native_keys import KEYS, hid
 from swipe import PATHS as SWIPE_PATHS, observe_after, swipe
 
@@ -269,6 +269,9 @@ def arguments(argv=None):
             cmd.add_argument("--events", action="store_true", default=action == "trace",
                              help="trace touch, focus, scroll, viewport, DOM and errors")
             cmd.add_argument("--fast", action="store_true", help="pre-calibrate all targets before the first input")
+            cmd.add_argument("--repeat", type=int, default=1, help="run 1–100 times, reloading between runs")
+            cmd.add_argument("--keep-state", action="store_true", help="skip reload between runs")
+            cmd.add_argument("--stop-on-failure", action="store_true", help="end repetitions on first failed step")
             cmd.add_argument("--steps", dest="steps_file", type=Path, help="JSON array of steps instead of inline flags")
             cmd.add_argument("--wait", type=duration_seconds, metavar="SECONDS")
             cmd.set_defaults(steps=())
@@ -348,6 +351,8 @@ def arguments(argv=None):
             parser.error("--selector requires nonempty CSS")
         args.steps = (Step(args.action, args.selector, None, .3, None, None, args.duration),)
     if args.action in ("trace", "run", "record"):
+        if not 1 <= args.repeat <= 100:
+            parser.error("--repeat must be between 1 and 100")
         if args.steps_file:
             read_steps(parser, args)
         else:
@@ -652,11 +657,12 @@ async def run(args):
                 metrics = await measure()
                 if not metrics["visible"]:
                     raise ValueError("Bring the test tab to the foreground in Safari.")
-                if args.action in ("wait", "type", "key") or (args.action in ("trace", "run") and not args.out):
+                if args.action in ("wait", "type", "key"):
                     return {**result, **await run_steps(args, udid, measure, evaluate_phase)}
                 if args.action in ("trace", "run", "record"):
-                    from screen_record import record
-                    return await record(args, udid, device.product_version, measure, evaluate_phase)
+                    plan = await run_plan(args, udid, device.product_version, measure, evaluate_phase,
+                                          lambda: reload_tab(target, args.url))
+                    return {**result, **plan}
                 if getattr(args, "steps", None):
                     step = args.steps[0]
                     return {**result, **await selector_gesture(udid, args.url, step.selector, evaluate_phase,
@@ -688,9 +694,10 @@ async def run(args):
 if __name__ == "__main__":
     try:
         options = arguments()
-        # Allow calibration and native finger travel for each additional recorded gesture.
-        extra = sum(10 + step.duration + step.count * (step.interval + step.hold) for step in getattr(options, "steps", ()))
-        print(json.dumps(asyncio.run(asyncio.wait_for(run(options), timeout=80 + extra)), ensure_ascii=True))
+        extra = sum(10 + s.duration + s.count * (s.interval + s.hold) + .2 * len(s.value or "")
+                    for s in getattr(options, "steps", ()))
+        timeout = (80 + extra) * getattr(options, "repeat", 1)
+        print(json.dumps(asyncio.run(asyncio.wait_for(run(options), timeout=timeout)), ensure_ascii=True))
     except TapError as error:
         print(json.dumps(error.details, ensure_ascii=True), file=sys.stderr)
         sys.exit(1)

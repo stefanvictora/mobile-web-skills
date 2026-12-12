@@ -17,6 +17,25 @@ def cli(action, *flags):
 
 
 class Actions(unittest.IsolatedAsyncioTestCase):
+    async def test_repeat_reloads_between_runs_and_keeps_failures_in_the_summary(self):
+        from sequence import run_plan
+        from selector_tap import TapError
+        plan = cli("run", "--visible", "#done", "--timeout", "0", "--repeat", "3")
+        states = iter([True, False, True])
+        resets = []
+
+        async def sample(*args):
+            return {"visible": next(states)} if args else {}
+
+        async def reset():
+            resets.append(True)
+
+        with self.assertRaises(TapError) as error:
+            await run_plan(plan, None, "27", sample, sample, reset)
+        report = error.exception.details
+        self.assertEqual((report["passed"], report["failed"], len(resets)), (2, 1, 2))
+        self.assertEqual(report["runs"][1]["error"], "assertion_failed")
+
     async def test_trace_returns_page_events_even_when_an_assertion_fails(self):
         from sequence import run_steps
         from selector_tap import TapError
