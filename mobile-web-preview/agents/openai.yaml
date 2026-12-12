@@ -1,0 +1,3 @@
+interface:
+  display_name: "Mobile Web Preview"
+  short_description: "Preview local apps on a phone over Tailscale"
