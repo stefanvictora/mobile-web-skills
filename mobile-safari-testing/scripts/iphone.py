@@ -27,7 +27,7 @@ from pymobiledevice3.services.web_protocol.session_protocol import SessionProtoc
 from pymobiledevice3.services.webinspector import SAFARI, WebinspectorService, WirTypes
 from pymobiledevice3.usbmux import list_devices
 from selector_tap import TapError, selector_gesture
-from sequence import run_steps
+from sequence import STATE, run_steps
 from swipe import PATHS as SWIPE_PATHS, observe_after, swipe
 
 
@@ -85,6 +85,14 @@ class Step:
     interval: float = .1
     to: str | None = None
 
+    @property
+    def condition(self):
+        return self.kind in CONDITIONS
+
+    @property
+    def touch(self):
+        return not self.condition and self.kind != "wait"
+
 
 def tap_options(parser, kind, args):
     if args.count is not None and (kind != "tap" or not 1 <= args.count <= 100):
@@ -95,8 +103,9 @@ def tap_options(parser, kind, args):
     return count, .1 if args.interval is None else args.interval
 
 
-ACTIONS = ("tap", "double_tap", "long_press", "swipe", "pinch", "wait", "drag", "flick", "two_finger_tap")
-OPTIONS = ("selector", "duration", "factor", "axis", "count", "interval", "to", "hold")
+CONDITIONS = ("visible", "hidden", "focused", "stable")
+ACTIONS = CONDITIONS + ("tap", "double_tap", "long_press", "swipe", "pinch", "wait", "drag", "flick", "two_finger_tap")
+OPTIONS = ("selector", "duration", "factor", "axis", "count", "interval", "to", "hold", "timeout")
 
 
 def finish_step(parser, args, *, required):
@@ -113,9 +122,15 @@ def finish_step(parser, args, *, required):
                "swipe": {"selector", "duration"}, "pinch": {"selector", "duration", "factor", "axis"},
                "drag": {"to", "hold", "duration"}, "wait": set(),
                "flick": {"selector", "duration"}, "two-finger-tap": {"axis"}}
-    extra = fields.keys() - {name} - allowed[kind]
+    extra = fields.keys() - {name} - ({"timeout"} if kind in CONDITIONS else allowed[kind])
     if extra:
         parser.error(prefix + f"unexpected options for {kind}: {sorted(extra)}")
+    if kind in CONDITIONS:
+        timeout = 3 if args.timeout is None else args.timeout
+        if not fields[name].strip() or not 0 <= timeout <= 60 or (kind == "stable" and timeout < .15):
+            parser.error(prefix + "supply CSS and a timeout of 0–60 seconds (stable needs at least 0.15)")
+        args.steps += (Step(kind, fields[name], None, timeout, None, None),)
+        return
     if kind == "wait":
         args.steps += (Step(kind, None, None, args.wait, None, None),)
         return
@@ -164,7 +179,7 @@ def read_steps(parser, args):
             field = key.replace("-", "_")
             if field not in ACTIONS + OPTIONS or field in fields:
                 parser.error(f"step {i}: invalid option {key}")
-            if field in ("duration", "hold", "wait", "interval", "factor", "count"):
+            if field in ("duration", "hold", "wait", "interval", "factor", "count", "timeout"):
                 if type(value) not in (int, float) or (field == "count" and type(value) is not int):
                     parser.error(f"step {i}: expected numeric {key}")
             elif not isinstance(value, str):
@@ -196,6 +211,8 @@ def arguments(argv=None):
         "keyboard": "open the URL, focus a text field and measure before/after",
         "screenshot": "capture the foreground test URL",
         "run": "execute steps on one device connection, optionally record them",
+        "wait": "wait for a target state, or assert it immediately with --timeout 0",
+        "inspect": "list interactive elements, unique selectors and touch blockers",
         "record": "record a short device video with a frame sheet and viewport measurements",
         "tap": "perform a native screen tap on a CSS selector or normalized panel coordinates",
         "drag": "hold and drag between two visible CSS targets",
@@ -209,6 +226,14 @@ def arguments(argv=None):
         cmd = commands.add_parser(action, help=description, allow_abbrev=False)
         sequence = action in ("run", "record")
         cmd.add_argument("url", type=parse_url)
+        if action == "inspect":
+            cmd.add_argument("--interactive", action="store_true", help="list interactive elements (default)")
+            cmd.add_argument("--selector", default="html", metavar="CSS", help="scope to one subtree")
+            cmd.add_argument("--limit", type=int, default=50)
+        if sequence or action == "wait":
+            for condition in CONDITIONS:
+                cmd.add_argument("--" + condition, metavar="CSS")
+            cmd.add_argument("--timeout", type=float, help="condition timeout in seconds (default 3, 0 asserts now)")
         if action in ("viewport", "keyboard", "run", "record", "swipe", "pinch"):
             cmd.add_argument("--watch", action="append", default=[], metavar="CSS")
         if sequence:
@@ -275,7 +300,9 @@ def arguments(argv=None):
             cmd.add_argument("--duration", type=duration_seconds, metavar="SECONDS",
                              help="drag time in seconds (default: 0.3, maximum: 12)")
     args = parser.parse_args(argv)
-    if args.action in ("drag", "two-finger-tap", "flick"):
+    if args.action == "inspect" and not 1 <= args.limit <= 500:
+        parser.error("--limit must be between 1 and 500")
+    if args.action in ("drag", "two-finger-tap", "flick", "wait"):
         args.steps = ()
         for field in ACTIONS + OPTIONS:
             if not hasattr(args, field):
@@ -552,8 +579,8 @@ async def run(args):
     udid = devices[0].serial
     async with await create_using_usbmux(serial=udid, connection_type="USB", pair_timeout=12) as device:
         developer = await device.get_developer_mode_status()
-        needs_native = bool(getattr(args, "steps", ())) or args.action in ("record", "tap", "swipe", "pinch") or (
-            getattr(args, "out", None) and args.image == "device")
+        needs_native = any(s.touch for s in getattr(args, "steps", ())) or args.action in ("record", "tap", "swipe", "pinch") or (
+            getattr(args, "out", None) and getattr(args, "image", "device") == "device")
         if needs_native and not developer:
             raise ValueError("Developer Mode is off. Enable it for native input or full device PNGs. "
                              "Use --image page for a WebKit-only PNG.")
@@ -579,6 +606,12 @@ async def run(args):
                 async def measure():
                     return await evaluate(target, measurement)
 
+                if args.action == "inspect":
+                    report = await evaluate_phase(STATE, args.url, args.selector, args.limit)
+                    if "error" in report:
+                        raise TapError(**report)
+                    return {**result, **report}
+
                 if args.action in ("swipe", "pinch"):
                     if args.action == "pinch" or args.selector is not None:
                         gesture = await selector_gesture(udid, args.url, args.selector, evaluate_phase,
@@ -590,7 +623,7 @@ async def run(args):
                 metrics = await measure()
                 if not metrics["visible"]:
                     raise ValueError("Bring the test tab to the foreground in Safari.")
-                if args.action == "run" and not args.out:
+                if args.action == "wait" or (args.action == "run" and not args.out):
                     return {**result, **await run_steps(args, udid, measure, evaluate_phase)}
                 if args.action in ("run", "record"):
                     from screen_record import record

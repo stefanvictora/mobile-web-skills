@@ -17,6 +17,35 @@ def cli(action, *flags):
 
 
 class Actions(unittest.IsolatedAsyncioTestCase):
+    def test_interactive_inspection_allows_scoping_and_bounded_output(self):
+        plan = cli("inspect", "--interactive", "--selector", "#checkout", "--limit", "12")
+        self.assertEqual((plan.selector, plan.limit), ("#checkout", 12))
+
+    async def test_assertion_fails_before_input_with_the_last_observed_state(self):
+        from sequence import run_steps
+        from selector_tap import TapError
+        args = cli("run", "--visible", "#panel", "--timeout", "0")
+
+        async def sample(*args):
+            return {"visible": False, "found": False}
+
+        with self.assertRaises(TapError) as error:
+            await run_steps(args, None, sample, sample)
+        details = error.exception.details
+        self.assertEqual((details["error"], details["step"], details["dispatched"]), ("assertion_failed", 1, False))
+        self.assertFalse(details["state"]["found"])
+
+    async def test_wait_stable_needs_motion_to_stop_and_reports_failure_state(self):
+        from sequence import wait_for_target
+        step, = cli("wait", "--stable", "#panel", "--timeout", "1").steps
+        positions = iter([1, 2, 3, 3, 3, 3, 3, 3])
+
+        async def sample(*args):
+            return {"visible": True, "rect": [next(positions), 0, 100, 50]}
+
+        observed = await wait_for_target(step, "https://example.test/", sample)
+        self.assertEqual(observed["state"]["rect"][0], 3)
+
     def test_flick_and_two_finger_tap_use_short_distinct_gestures(self):
         plan = cli("run", "--flick", "up", "--selector", "#list", "--then", "--two-finger-tap", "#map")
         self.assertEqual([(s.kind, s.direction, s.duration) for s in plan.steps],

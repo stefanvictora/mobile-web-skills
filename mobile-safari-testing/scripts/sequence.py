@@ -1,10 +1,40 @@
 """Run a plan against one attached Safari tab, optionally on the video clock."""
 import asyncio
 from contextlib import AsyncExitStack
+from pathlib import Path
 
 from pymobiledevice3.remote.userspace_tunnel import UserspaceRsdTunnel
 
 from selector_tap import TapError, prepare_gesture, touch_services
+
+STATE = Path(__file__).with_name("state.js").read_text(encoding="utf-8")
+
+
+async def wait_for_target(step, url, evaluate):
+    clock = asyncio.get_running_loop().time
+    deadline = clock() + step.duration
+    previous = since = None
+    while True:
+        state = await evaluate(STATE, url, step.selector)
+        if "error" in state:
+            raise TapError(**state)
+        now = clock()
+        if step.kind == "stable":
+            if not state["visible"] or previous != state["rect"]:
+                since = now
+            previous = state["rect"]
+            ok = state["visible"] and now - since >= .15
+        elif step.kind == "hidden":
+            ok = not state["visible"]
+        else:
+            ok = state[step.kind]
+        if ok:
+            return {"selector": step.selector, "state": state, "dispatched": False}
+        if now >= deadline:
+            raise TapError("assertion_failed" if not step.duration else "wait_timeout",
+                           f"Expected {step.selector} to be {step.kind}.", state=state,
+                           selector=step.selector, condition=step.kind)
+        await asyncio.sleep(min(.05, deadline - now))
 
 
 class Sequence:
@@ -34,11 +64,11 @@ class Sequence:
 
     async def execute(self, rsd):
         async with AsyncExitStack() as stack:
-            services = await stack.enter_async_context(touch_services(rsd))
+            services = await stack.enter_async_context(touch_services(rsd)) if rsd else None
             prepared = {}
             if self.args.fast:
                 for self.index, step in enumerate(self.args.steps, 1):
-                    if step.kind == "wait":
+                    if not step.touch:
                         continue
                     self.attempt = self.clock()
                     try:
@@ -71,6 +101,11 @@ class Sequence:
             self.results.append({**result, "type": step.kind, "startSeconds": self.start, "endSeconds": self.end})
 
     async def perform(self, step, services):
+        if step.condition:
+            self.begin()
+            result = await wait_for_target(step, self.args.url, self.evaluate)
+            self.finish()
+            return result
         if step.kind == "wait":
             self.begin()
             await asyncio.sleep(step.duration)
@@ -94,7 +129,10 @@ async def run_steps(args, udid, measure, evaluate):
     clock = asyncio.get_running_loop().time
     origin = clock()
     sequence = Sequence(args, udid, measure, evaluate, lambda: clock() - origin)
-    async with UserspaceRsdTunnel(serial=udid, remotepairing_fallback=False) as rsd:
+    async with AsyncExitStack() as stack:
+        rsd = None
+        if any(s.touch for s in args.steps):
+            rsd = await stack.enter_async_context(UserspaceRsdTunnel(serial=udid, remotepairing_fallback=False))
         try:
             await sequence.execute(rsd)
         except TapError as exc:
