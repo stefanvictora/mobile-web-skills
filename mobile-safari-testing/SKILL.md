@@ -1,6 +1,6 @@
 ---
 name: mobile-safari-testing
-description: Test web apps in Safari on a USB-connected iPhone or iPad. Exercise native taps, swipes and two-finger pinches, check keyboard layout and visual viewport changes, and capture device screenshots. Record UI transitions or review existing screen recordings offline.
+description: Test web apps in Safari on a USB-connected iPhone or iPad. Inspect interactive controls, replay and trace native gesture or typing scenarios, check keyboard layout and viewport changes, and capture device screenshots. Record UI transitions or review existing screen recordings offline.
 ---
 
 # Test a web app in iOS Safari
@@ -12,6 +12,67 @@ $cli = Join-Path $env:USERPROFILE '.codex/skills/mobile-safari-testing/scripts/i
 ```
 
 For a live test, run `uv run --python 3.14 --script $cli doctor` and set `$url` to the page you want to test. Use a staging URL or a dev server listening on an address the phone can reach. In Safari, `localhost` points to the phone. For an existing video, go straight to [Review a recording](#review-a-recording).
+
+## Choose an action
+
+Use `open $url` first. Keep the same URL visible in the foreground. All examples below use the same launcher. If working from this repository, set `$cli = './mobile-safari-testing/scripts/iphone.py'` to test the checkout.
+
+```powershell
+function Invoke-IPhone { uv run --python 3.14 --script $cli @args }
+Invoke-IPhone open $url
+Invoke-IPhone inspect $url --interactive
+Invoke-IPhone run $url --tap '#show' --then --visible '#dialog' --then --tap '#close' --then --hidden '#dialog'
+```
+
+- **Find a target** with `inspect`. Use `--selector '#form'` to scope the search and `--limit 20` to bound the output. Check `total` and `truncated`. Names and roles are inferred from the main document. Custom controls may be missing. A sampled `hittable` point helps diagnose overlays. Re-inspect after layout changes, especially for positional selectors.
+- **Test one gesture** with a standalone command. Use `run` for several steps, `trace` to diagnose events, and `--record NEW_DIR` on either to capture video. Existing `record $url --out NEW_DIR` accepts the same steps. Leave out steps on `record` for manual capture.
+- **Verify an effect** with a condition. A trusted start confirms contact. Check the resulting UI separately, especially when Safari may open a native menu or the app may reject a drop.
+
+| Action | Standalone after the launcher | Step inside `run`, `trace` or `record` |
+| --- | --- | --- |
+| Hold | `long-press $url --selector '#message' --duration .8` | `--long-press '#message' --duration .8` |
+| Two quick taps | `double-tap $url --selector '#photo'` | `--double-tap '#photo'` |
+| Tap burst | `tap $url --selector '#like' --count 5 --interval .08` | `--tap '#like' --count 5 --interval .08` |
+| Reorder | `drag $url --from '#a' --to '#b' --hold .5 --duration .3` | `--drag '#a' --to '#b' --hold .5 --duration .3` |
+| Quick swipe | `flick $url up --selector '#feed'` | `--flick up --selector '#feed'` |
+| Two stationary fingers | `two-finger-tap $url --selector '#map'` | `--two-finger-tap '#map'` |
+| Enter text | `type $url --selector '#name' --text 'Alex'` | `--type 'Alex' --selector '#name'` |
+| Named key | `key $url Backspace` | `--key Backspace` |
+| Check a condition | `wait $url --focused '#name'` | `--focused '#name'` |
+
+Time values are in seconds. Drag requires both targets visible together. The finger stays down through the hold and movement. A flick defaults to .1 seconds of travel. For repeated taps, `--interval` is the requested pause from release to the next press. Read `tapStartSeconds` for host dispatch times and `receipt.taps[].milliseconds` for page event timestamps.
+
+`type` focuses a unique editable field and sends native keystrokes at the caret. It supports printable US ASCII, assumes a US hardware layout and can hide the software keyboard. Use `keyboard` for layout measurements with the onscreen keyboard. Use test data. Command histories, recordings and page errors can contain private information. Check the effect before sending Enter.
+
+## Run a scenario
+
+Separate actions with `--then`. Keep each action's options in the same step. Choose `--visible`, `--hidden`, `--focused` or `--stable` with a unique selector. By default each condition waits up to 3 seconds. Set `--timeout 0` for an immediate assertion of visibility, absence or focus. Hidden includes missing and outside the visual viewport. Stable requires a visible rectangle unchanged for at least 150 ms. Use `--wait .15` for a deliberate pause.
+
+```powershell
+Invoke-IPhone trace $url --type 'Alex' --selector '#name' --then --tap '#save' --then --visible '#saved' --timeout 5
+Invoke-IPhone run $url --fast --tap '#plus' --then --wait .06 --then --tap '#minus' --record artifacts/quick
+```
+
+Use the default mode when a step reveals or moves the next target. Use `--fast` only for targets already visible together. It calibrates every touch before the first input and rechecks the target at dispatch. A change can abort the plan. Host and device overhead affect timing. Read `steps` in the response or `gestures` in a recording timeline. Subtract the previous `endSeconds` from the next `startSeconds` for the actual host gap.
+
+For replay, save a JSON array to `scenario.json`. Each object describes one step with flag names minus the leading dashes. Use numbers for timing and counts.
+
+```json
+[
+  {"tap": "#open"},
+  {"stable": "#dialog", "timeout": 2},
+  {"tap": "#close"},
+  {"hidden": "#dialog"}
+]
+```
+
+```powershell
+Invoke-IPhone run $url --steps scenario.json --repeat 20 --stop-on-failure
+```
+
+The first run uses the current page. Further runs reload it unless you pass `--keep-state`. Reloading preserves persisted app and server data. Repeat only scenarios safe to replay. Multiple recordings use separate `run-001`, `run-002` directories. Check `passed`, `failed` and `runs`. A failure exits nonzero and prints JSON to stderr. Unknown dispatch or a setup failure can end the series early. Inspect `step`, `completedSteps`, `dispatched` and the last observed `state` before retrying.
+
+`trace` is shorthand for `run --events`. It includes up to 1,000 page events, with milliseconds from trace start and a dropped count. Look for pointer cancellation, input, focus, scroll, viewport changes, mutations and JavaScript errors. By default it observes .4 seconds after the final step without video and 3 seconds with video. Adjust with `--seconds`. A navigation may discard the page log. Tracing includes activity during calibration.
 
 ## Read screenshots
 
@@ -112,9 +173,9 @@ Use `--then` when the next gesture depends on the state produced by the previous
 uv run --python 3.14 --script $cli record $url --swipe left --selector '#carousel' --then --pinch out --selector '#carousel [aria-current="true"] img' --factor 1.8 --watch '#carousel [aria-current="true"] img' --out artifacts/gallery-zoom
 ```
 
-Each step takes its own gesture options. `--out` and `--watch` apply to the whole clip. `--seconds` sets the tail after the last gesture. The recorder resolves each selector when its step starts and briefly waits for a following target to appear or settle. Keep the same test URL visible throughout. Read `timeline.json` → `gestures` in order for each confirmed target, touch receipt and time range.
+Each step takes its own options. `--out` and `--watch` apply to the whole clip. `--seconds` sets the tail after the last gesture. The recorder resolves each selector when its step starts and briefly waits for a following target to appear or settle. Keep the same test URL visible throughout. Read `timeline.json` → `gestures` in order for each confirmed target, touch receipt and time range.
 
-If a step fails after video has started, `record` exits with an error and returns the saved `video`, `sheet` and `timeline` paths in its JSON on stderr. Open the last frame in `frames.jpg` and check `timeline.json` → `failure` in a recording marked `partial`. Use `seconds` to locate the failure in the clip and `selector`, `blocker` or `count` to distinguish a visible obstruction from a selector mismatch. `step` is one-based, `completedSteps` counts confirmed gestures, and `dispatched` refers to the reported step. Check the current page state before retrying. Saving a clip requires a decodable frame; a `saveError` describes a failure while publishing it.
+If a step fails after video has started, `record` exits with an error and returns the saved `video`, `sheet` and `timeline` paths in its JSON on stderr. Open the last frame in `frames.jpg` and check `timeline.json` → `failure` in a recording marked `partial`. Use `seconds` to locate the failure in the clip and `selector`, `blocker` or `count` to distinguish a visible obstruction from a selector mismatch. `step` is one-based, `completedSteps` counts completed steps including waits, and `dispatched` refers to the reported step. Check the current page state before retrying. Saving a clip requires a decodable frame; a `saveError` describes a failure while publishing it.
 
 ## Review a recording
 
