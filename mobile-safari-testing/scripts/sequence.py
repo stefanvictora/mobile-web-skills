@@ -6,6 +6,7 @@ from pathlib import Path
 from pymobiledevice3.remote.userspace_tunnel import UserspaceRsdTunnel
 
 from selector_tap import TapError, prepare_gesture, touch_services
+from native_keys import FOCUS, hid, send_keys
 
 STATE = Path(__file__).with_name("state.js").read_text(encoding="utf-8")
 
@@ -64,7 +65,14 @@ class Sequence:
 
     async def execute(self, rsd):
         async with AsyncExitStack() as stack:
-            services = await stack.enter_async_context(touch_services(rsd)) if rsd else None
+            services = None
+            if any(s.touch for s in self.args.steps):
+                services = await stack.enter_async_context(touch_services(rsd))
+            if any(s.kind in ("type", "key") for s in self.args.steps):
+                # The recorder already owns a running display stream.
+                session = hid.UniversalHIDServiceService(rsd) if getattr(self.args, "out", None) else hid.touch_session(rsd)
+                self.keyboard = await stack.enter_async_context(session)
+                self.keyboard_id = await self.keyboard.create_keyboard_service()
             prepared = {}
             if self.args.fast:
                 for self.index, step in enumerate(self.args.steps, 1):
@@ -101,6 +109,17 @@ class Sequence:
             self.results.append({**result, "type": step.kind, "startSeconds": self.start, "endSeconds": self.end})
 
     async def perform(self, step, services):
+        if step.kind in ("type", "key"):
+            async def check():
+                if not await self.evaluate(FOCUS, self.args.url, step.selector, False):
+                    raise TapError("focus_lost", "Tab or keyboard focus changed during input.", dispatched=None)
+
+            if not await self.evaluate(FOCUS, self.args.url, step.selector, True):
+                raise TapError("focus_failed", "Check the visible URL and editable field.")
+            self.begin()
+            result = await send_keys(self.keyboard, self.keyboard_id, step, check)
+            self.finish()
+            return result
         if step.condition:
             self.begin()
             result = await wait_for_target(step, self.args.url, self.evaluate)
@@ -131,7 +150,7 @@ async def run_steps(args, udid, measure, evaluate):
     sequence = Sequence(args, udid, measure, evaluate, lambda: clock() - origin)
     async with AsyncExitStack() as stack:
         rsd = None
-        if any(s.touch for s in args.steps):
+        if any(s.native for s in args.steps):
             rsd = await stack.enter_async_context(UserspaceRsdTunnel(serial=udid, remotepairing_fallback=False))
         try:
             await sequence.execute(rsd)

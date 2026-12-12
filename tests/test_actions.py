@@ -17,6 +17,21 @@ def cli(action, *flags):
 
 
 class Actions(unittest.IsolatedAsyncioTestCase):
+    async def test_native_type_and_key_release_shift_and_do_not_echo_input(self):
+        plan = cli("run", "--type", "Ab", "--selector", "#field", "--then", "--key", "Backspace")
+        from native_keys import send_keys
+        reports = []
+
+        class Keyboard:
+            async def send_keyboard(self, service_id, usages):
+                reports.append(tuple(usages))
+
+        for step in plan.steps:
+            report = await send_keys(Keyboard(), 42, step)
+            self.assertNotIn("Ab", json.dumps(report))
+        self.assertEqual(reports, [(225,), (225, 4), (), (5,), (), (42,), ()])
+        self.assertEqual(cli("type", "--selector", "#field", "--text", "Ab").steps[0], plan.steps[0])
+
     def test_interactive_inspection_allows_scoping_and_bounded_output(self):
         plan = cli("inspect", "--interactive", "--selector", "#checkout", "--limit", "12")
         self.assertEqual((plan.selector, plan.limit), ("#checkout", 12))

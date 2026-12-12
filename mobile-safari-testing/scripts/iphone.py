@@ -28,6 +28,7 @@ from pymobiledevice3.services.webinspector import SAFARI, WebinspectorService, W
 from pymobiledevice3.usbmux import list_devices
 from selector_tap import TapError, selector_gesture
 from sequence import STATE, run_steps
+from native_keys import KEYS, hid
 from swipe import PATHS as SWIPE_PATHS, observe_after, swipe
 
 
@@ -84,6 +85,7 @@ class Step:
     count: int = 1
     interval: float = .1
     to: str | None = None
+    value: str | None = None
 
     @property
     def condition(self):
@@ -91,7 +93,11 @@ class Step:
 
     @property
     def touch(self):
-        return not self.condition and self.kind != "wait"
+        return not self.condition and self.kind not in ("wait", "type", "key")
+
+    @property
+    def native(self):
+        return self.touch or self.kind in ("type", "key")
 
 
 def tap_options(parser, kind, args):
@@ -104,7 +110,7 @@ def tap_options(parser, kind, args):
 
 
 CONDITIONS = ("visible", "hidden", "focused", "stable")
-ACTIONS = CONDITIONS + ("tap", "double_tap", "long_press", "swipe", "pinch", "wait", "drag", "flick", "two_finger_tap")
+ACTIONS = CONDITIONS + ("type", "key", "tap", "double_tap", "long_press", "swipe", "pinch", "wait", "drag", "flick", "two_finger_tap")
 OPTIONS = ("selector", "duration", "factor", "axis", "count", "interval", "to", "hold", "timeout")
 
 
@@ -121,10 +127,20 @@ def finish_step(parser, args, *, required):
     allowed = {"tap": {"count", "interval"}, "double-tap": {"interval"}, "long-press": {"duration"},
                "swipe": {"selector", "duration"}, "pinch": {"selector", "duration", "factor", "axis"},
                "drag": {"to", "hold", "duration"}, "wait": set(),
-               "flick": {"selector", "duration"}, "two-finger-tap": {"axis"}}
+               "flick": {"selector", "duration"}, "two-finger-tap": {"axis"},
+               "type": {"selector"}, "key": set()}
     extra = fields.keys() - {name} - ({"timeout"} if kind in CONDITIONS else allowed[kind])
     if extra:
         parser.error(prefix + f"unexpected options for {kind}: {sorted(extra)}")
+    if kind in ("type", "key"):
+        value = fields[name]
+        if kind == "type":
+            if not (args.selector or "").strip():
+                parser.error("--type requires --selector CSS")
+            if not value or any(c not in hid.ASCII_TO_HID or not c.isprintable() for c in value):
+                parser.error("type requires printable US ASCII text")
+        args.steps += (Step(kind, args.selector, None, 0, None, None, value=value),)
+        return
     if kind in CONDITIONS:
         timeout = 3 if args.timeout is None else args.timeout
         if not fields[name].strip() or not 0 <= timeout <= 60 or (kind == "stable" and timeout < .15):
@@ -212,6 +228,8 @@ def arguments(argv=None):
         "screenshot": "capture the foreground test URL",
         "run": "execute steps on one device connection, optionally record them",
         "wait": "wait for a target state, or assert it immediately with --timeout 0",
+        "type": "focus a field and type printable US ASCII on a native keyboard",
+        "key": "send a named key to the active element",
         "inspect": "list interactive elements, unique selectors and touch blockers",
         "record": "record a short device video with a frame sheet and viewport measurements",
         "tap": "perform a native screen tap on a CSS selector or normalized panel coordinates",
@@ -226,6 +244,14 @@ def arguments(argv=None):
         cmd = commands.add_parser(action, help=description, allow_abbrev=False)
         sequence = action in ("run", "record")
         cmd.add_argument("url", type=parse_url)
+        if action == "type":
+            cmd.add_argument("--selector", required=True, metavar="CSS")
+            cmd.add_argument("--text", required=True, dest="type")
+        if action == "key":
+            cmd.add_argument("key", choices=KEYS)
+        if sequence:
+            cmd.add_argument("--type", metavar="TEXT", help="type into --selector CSS")
+            cmd.add_argument("--key", choices=KEYS)
         if action == "inspect":
             cmd.add_argument("--interactive", action="store_true", help="list interactive elements (default)")
             cmd.add_argument("--selector", default="html", metavar="CSS", help="scope to one subtree")
@@ -302,7 +328,7 @@ def arguments(argv=None):
     args = parser.parse_args(argv)
     if args.action == "inspect" and not 1 <= args.limit <= 500:
         parser.error("--limit must be between 1 and 500")
-    if args.action in ("drag", "two-finger-tap", "flick", "wait"):
+    if args.action in ("drag", "two-finger-tap", "flick", "wait", "type", "key"):
         args.steps = ()
         for field in ACTIONS + OPTIONS:
             if not hasattr(args, field):
@@ -579,7 +605,7 @@ async def run(args):
     udid = devices[0].serial
     async with await create_using_usbmux(serial=udid, connection_type="USB", pair_timeout=12) as device:
         developer = await device.get_developer_mode_status()
-        needs_native = any(s.touch for s in getattr(args, "steps", ())) or args.action in ("record", "tap", "swipe", "pinch") or (
+        needs_native = any(s.native for s in getattr(args, "steps", ())) or args.action in ("record", "tap", "swipe", "pinch") or (
             getattr(args, "out", None) and getattr(args, "image", "device") == "device")
         if needs_native and not developer:
             raise ValueError("Developer Mode is off. Enable it for native input or full device PNGs. "
@@ -623,7 +649,7 @@ async def run(args):
                 metrics = await measure()
                 if not metrics["visible"]:
                     raise ValueError("Bring the test tab to the foreground in Safari.")
-                if args.action == "wait" or (args.action == "run" and not args.out):
+                if args.action in ("wait", "type", "key") or (args.action == "run" and not args.out):
                     return {**result, **await run_steps(args, udid, measure, evaluate_phase)}
                 if args.action in ("run", "record"):
                     from screen_record import record
