@@ -25,6 +25,7 @@ from pymobiledevice3.usbmux import list_devices
 from selector_tap import TapError, selector_gesture
 from sequence import STATE, run_plan, run_steps
 from commands import arguments
+from native_keys import FOCUS
 from swipe import PATHS as SWIPE_PATHS, observe_after, swipe
 
 
@@ -294,7 +295,7 @@ async def run(args):
                 result = {"url": args.url, "ios": device.product_version}
 
                 async def evaluate_phase(script, *values):
-                    return await evaluate(target, expression(script, *values))
+                    return await evaluate(target, expression(script, *values), gesture=script == FOCUS and values[-1] == "start")
 
                 async def measure():
                     return await evaluate(target, measurement)

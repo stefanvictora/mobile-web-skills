@@ -2,7 +2,7 @@
 import asyncio
 import copy
 import uuid
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from pathlib import Path
 
 from pymobiledevice3.remote.userspace_tunnel import UserspaceRsdTunnel
@@ -129,16 +129,34 @@ class Sequence:
 
     async def perform(self, step, services):
         if step.kind in ("type", "key"):
+            token = "__iphone_keys_" + uuid.uuid4().hex
+
+            async def phase(action):
+                return await self.evaluate(FOCUS, self.args.url, step.selector, token, action)
+
             async def check():
-                if not await self.evaluate(FOCUS, self.args.url, step.selector, False):
+                if not await phase("check"):
                     raise TapError("focus_lost", "Tab or keyboard focus changed during input.", dispatched=None)
 
-            if not await self.evaluate(FOCUS, self.args.url, step.selector, True):
-                raise TapError("focus_failed", "Check the visible URL and editable field.")
-            self.begin()
-            result = await send_keys(self.keyboard, self.keyboard_id, step, check)
-            self.finish()
-            return result
+            async def confirm(index):
+                for _ in range(6):
+                    if await phase("count") == index:
+                        return True
+                    await asyncio.sleep(.05)
+                return False
+
+            try:
+                if not await phase("start"):
+                    raise TapError("focus_failed", "Check the visible URL and editable field.")
+                if step.kind == "type":
+                    await asyncio.sleep(.3)
+                self.begin()
+                result = await send_keys(self.keyboard, self.keyboard_id, step, check, confirm)
+                self.finish()
+                return result
+            finally:
+                with suppress(Exception):
+                    await asyncio.wait_for(phase("stop"), 2)
         if step.condition:
             self.begin()
             result = await wait_for_target(step, self.args.url, self.evaluate)

@@ -42,7 +42,7 @@ Invoke-IPhone run $url --tap '#show' --then --visible '#dialog' --then --tap '#c
 
 Time values are in seconds. Drag requires both targets visible together. The finger stays down through the hold and movement. A flick defaults to .1 seconds of travel. For repeated taps, `--interval` is the requested pause from release to the next press. Read `tapStartSeconds` for host dispatch times and `receipt.taps[].milliseconds` for page event timestamps.
 
-`type` focuses a unique editable field and sends native keystrokes at the caret. It supports printable US ASCII, assumes a US hardware layout and can hide the software keyboard. Use `keyboard` for layout measurements with the onscreen keyboard. Use test data. Command histories, recordings and page errors can contain private information. Check the effect before sending Enter.
+`type` focuses a unique editable field and sends native keystrokes at the caret. It supports printable US ASCII, assumes a US hardware layout and can hide the software keyboard. Use `keyboard` for layout measurements with the onscreen keyboard. Use test data. Command histories, recordings and page errors can contain private information. `confirmedKeys` counts trusted keydowns observed by Safari. The app can still transform or reject input. Check the effect before sending Enter. If confirmation fails, inspect the current field before retrying.
 
 ## Run a scenario
 

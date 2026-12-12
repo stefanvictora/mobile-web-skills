@@ -15,6 +15,25 @@ def cli(action, *flags):
 
 
 class Actions(unittest.IsolatedAsyncioTestCase):
+    async def test_unconfirmed_text_does_not_continue_typing(self):
+        from native_keys import send_keys
+        from selector_tap import TapError
+        step, = cli("type", "--selector", "#field", "--text", "ab").steps
+        reports = []
+
+        class Keyboard:
+            async def send_keyboard(self, service_id, usages):
+                reports.append(tuple(usages))
+
+        async def missing(index):
+            return False
+
+        with self.assertRaises(TapError) as error:
+            await send_keys(Keyboard(), 42, step, confirm=missing)
+        self.assertEqual(error.exception.details["confirmedKeys"], 0)
+        self.assertTrue(error.exception.details["dispatched"])
+        self.assertEqual(reports, [(4,), ()])
+
     async def test_standalone_wait_works_without_a_touch_session_or_sequence_options(self):
         from sequence import run_steps
         plan = cli("wait", "--hidden", "#loader")
