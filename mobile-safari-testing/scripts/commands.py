@@ -104,7 +104,7 @@ def finish_step(parser, args, *, required):
     if kind in CONDITIONS:
         timeout = 3 if args.timeout is None else args.timeout
         if not fields[name].strip() or not 0 <= timeout <= 60 or (kind == "stable" and timeout < .15):
-            parser.error(prefix + "supply CSS and a timeout of 0–60 seconds (stable needs at least 0.15)")
+            parser.error(prefix + "supply CSS and a timeout of 0-60 seconds (stable needs at least 0.15)")
         args.steps += (Step(kind, fields[name], None, timeout, None, None),)
         return
     if kind == "wait":
@@ -156,7 +156,7 @@ def add_steps(cmd):
     options.add_argument("--timeout", action=StepOption, type=float, help="condition timeout (default 3s, 0 asserts now)")
     options.add_argument("--to", action=StepOption, metavar="CSS", help="drag destination")
     options.add_argument("--hold", action=StepOption, type=float, help="seconds held before dragging (default 0.5)")
-    options.add_argument("--count", action=StepOption, type=int, help="tap count (1–100)")
+    options.add_argument("--count", action=StepOption, type=int, help="tap count (1-100)")
     options.add_argument("--interval", action=StepOption, type=float, help="seconds between taps (default 0.1)")
     options.add_argument("--duration", action=StepOption, type=duration_seconds, metavar="SECONDS",
                          help="travel or long-press time")
@@ -171,11 +171,20 @@ class NextStep(argparse.Action):
             setattr(namespace, field, None)
 
 
+def unique_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate step option {key}")
+        result[key] = value
+    return result
+
+
 def read_steps(parser, args):
     if args.steps or any(getattr(args, k) is not None for k in ACTIONS + OPTIONS):
         parser.error("choose either --steps or inline actions")
     try:
-        rows = json.loads(args.steps_file.read_text(encoding="utf-8-sig"))
+        rows = json.loads(args.steps_file.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_keys)
     except (OSError, ValueError) as exc:
         parser.error(f"cannot read --steps: {exc}")
     if not isinstance(rows, list) or not rows:
@@ -263,7 +272,7 @@ def arguments(argv=None):
             cmd.add_argument("--events", action="store_true", default=action == "trace",
                              help="trace touch, focus, scroll, viewport, DOM and errors")
             cmd.add_argument("--fast", action="store_true", help="pre-calibrate all targets before the first input")
-            cmd.add_argument("--repeat", type=int, default=1, help="run 1–100 times, reloading between runs")
+            cmd.add_argument("--repeat", type=int, default=1, help="run 1-100 times, reloading between runs")
             cmd.add_argument("--keep-state", action="store_true", help="skip reload between runs")
             cmd.add_argument("--stop-on-failure", action="store_true", help="end repetitions on first failed step")
             cmd.add_argument("--steps", dest="steps_file", type=Path, help="JSON array of steps instead of inline flags")
@@ -290,7 +299,7 @@ def arguments(argv=None):
             cmd.add_argument("--image", choices=("device", "page"), default="device",
                              help="device includes system UI; page crops WebKit content to the visual viewport")
         if action == "tap":
-            cmd.add_argument("--count", type=int, help="number of taps on a CSS target (1–100)")
+            cmd.add_argument("--count", type=int, help="number of taps on a CSS target (1-100)")
         if action in ("tap", "double-tap"):
             cmd.add_argument("--interval", type=float, help="seconds from release to next tap (default 0.1)")
         if action == "double-tap":

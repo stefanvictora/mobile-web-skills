@@ -15,6 +15,13 @@ def cli(action, *flags):
 
 
 class Actions(unittest.IsolatedAsyncioTestCase):
+    def test_json_duplicate_keys_cannot_silently_change_the_requested_target(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "actions.json"
+            path.write_text('[{"tap":"#save","tap":"#delete"}]')
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                cli("run", "--steps", str(path))
+
     async def test_native_burst_aborts_if_the_target_disappears_after_one_press(self):
         from selector_tap import send_taps, TapError
         step, = cli("tap", "--selector", "#open", "--count", "3", "--interval", "0").steps
