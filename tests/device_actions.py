@@ -44,13 +44,26 @@ async def main():
         print("fast", events, flush=True)
         result = await cli("run", URL, "--drag", "#a", "--to", "#b", "--hold", ".2", "--duration", ".3",
                            "--then", "--two-finger-tap", "#b", "--then", "--flick", "up", "--selector", "#a")
-        print(result["steps"], flush=True)
+        assert len(result["steps"][1]["receipt"]["contacts"]) == 2
+        assert all(g["receipt"]["hitTarget"] for g in result["steps"])
         drag = await inspect("() => events.slice(12,14)", URL)
         assert [e[1] for e in drag] == ["a", "b"] and drag[1][2] - drag[0][2] >= 440, drag
         print("drag", drag, flush=True)
+        await inspect("""() => {
+            document.querySelector('#a').onclick = e => e.target.remove();
+            events.length = 0;
+            return true;
+        }""", URL)
+        try:
+            await cli("tap", URL, "--selector", "#a", "--count", "3", "--interval", ".18")
+        except iphone.TapError as error:
+            assert error.details["dispatched"] is True, error.details
+        else:
+            raise AssertionError("A removed target cannot receive all taps")
+        assert await inspect("() => events.filter(e => e[0] === 'pointerdown').length", URL) == 1
     finally:
         await cli("reload", URL)
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(asyncio.wait_for(main(), 240))

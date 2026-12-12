@@ -93,6 +93,23 @@ def pinch_paths(first, last, direction, factor):
     return (*first, *near_first), (*last, *near_last)
 
 
+async def send_taps(hid, step, point, check):
+    clock = asyncio.get_running_loop().time
+    origin = clock()
+    starts = []
+    for i in range(step.count):
+        if i:
+            await asyncio.sleep(step.interval)
+            try:
+                await check()
+            except TapError as exc:
+                exc.details.update(dispatched=True, completedTaps=i, tapStartSeconds=starts)
+                raise
+        starts.append(clock() - origin)
+        await hid.tap(*point)
+    return {"count": step.count, "interval": step.interval, "tapStartSeconds": starts}
+
+
 async def send_drag(hid, step, start, end):
     from pymobiledevice3.remote.core_device.hid_service import (
         DIGITIZER_EVENT_START, DIGITIZER_EVENT_POSITION, DIGITIZER_EVENT_END,
@@ -172,15 +189,7 @@ async def prepare_gesture(services, url, selector, evaluate_phase, *, direction=
             elif direction:
                 await hid.drag(*point, *end, duration=duration)
             elif step and step.count > 1:
-                clock = asyncio.get_running_loop().time
-                starts = []
-                origin = clock()
-                for i in range(step.count):
-                    if i:
-                        await asyncio.sleep(step.interval)
-                    starts.append(clock() - origin)
-                    await hid.tap(*point)
-                result.update(count=step.count, interval=step.interval, tapStartSeconds=starts)
+                result.update(await send_taps(hid, step, point, lambda: phase("arm")))
             elif step and step.kind == "long-press":
                 result.update(input="native-panel-long-press", hold=step.hold)
                 await hid.tap(*point, hold=step.hold)
@@ -200,7 +209,8 @@ async def prepare_gesture(services, url, selector, evaluate_phase, *, direction=
             raise TapError("unconfirmed", "Safari did not confirm the touch.", dispatched=True)
         except (Exception, asyncio.CancelledError) as exc:
             if isinstance(exc, TapError):
-                exc.details["dispatched"] = dispatched
+                if exc.details["dispatched"] is not True:
+                    exc.details["dispatched"] = dispatched
                 raise
             raise TapError(f"{gesture}_failed" if dispatched is False else "unconfirmed",
                    str(exc) or "The operation timed out.", dispatched=dispatched) from exc

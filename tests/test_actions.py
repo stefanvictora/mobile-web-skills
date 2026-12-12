@@ -17,6 +17,24 @@ def cli(action, *flags):
 
 
 class Actions(unittest.IsolatedAsyncioTestCase):
+    async def test_native_burst_aborts_if_the_target_disappears_after_one_press(self):
+        from selector_tap import send_taps, TapError
+        step, = cli("tap", "--selector", "#open", "--count", "3", "--interval", "0").steps
+        touches = []
+
+        class Panel:
+            async def tap(self, *point):
+                touches.append(point)
+
+        async def removed():
+            raise TapError("selector_count", "No target", count=0)
+
+        with self.assertRaises(TapError) as error:
+            await send_taps(Panel(), step, (.4, .6), removed)
+        self.assertEqual(touches, [(.4, .6)])
+        self.assertTrue(error.exception.details["dispatched"])
+        self.assertEqual(error.exception.details["completedTaps"], 1)
+
     def test_bad_sequences_fail_before_input_instead_of_overwriting_an_action(self):
         for flags in [
             ["--tap", "#a", "--tap", "#b"],

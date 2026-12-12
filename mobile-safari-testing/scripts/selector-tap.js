@@ -188,7 +188,7 @@ function selectorGesture(url, selector, key, action, colors, direction, factor, 
     },
   };
   window[key] = session;
-  session.timer = setTimeout(session.cleanup, 60000);
+  session.timer = setTimeout(session.cleanup, 300000);
   const start = path[0];
   placeMarker(start, colors);
   const result = {clientPoint: [start.x, start.y]};
