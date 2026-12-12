@@ -24,7 +24,7 @@ node $preview doctor
 uv run --python 3.14 --script $cli doctor
 ```
 
-Use the [keyboard example](../examples/keyboard/index.html) to exercise both skills. It has a fixed button and no backend. Only serve the example directory. Start in manual mode to keep the keyboard open during edits.
+Use the [postcard example](../examples/keyboard/index.html) to exercise both skills. It runs entirely in the browser. Serve only the example directory. Start in manual mode to keep the keyboard open during edits.
 
 ```powershell
 $session = node $preview start --static ./examples/keyboard --mode manual | ConvertFrom-Json
@@ -34,13 +34,19 @@ uv run --python 3.14 --script $cli keyboard $url --field '#message' --watch '#ac
 
 Check that the field has focus. Compare the button's bottom edge (`y + height`) with the bottom of the visible area (`visual.offsetTop + visual.height`). An iPad floating keyboard may overlap a control without changing the viewport.
 
-To try a fix, move the button into normal flow in the example and save. Wait for the new revision, reload the foreground tab and measure again.
+The default layout pins the button to the bottom of the layout viewport. The `?fixed` variant puts the same button in normal flow just below the field. To record the comparison, start with the original tab visible. Reload it to dismiss the keyboard, then tap the field in each version. The last step verifies that the postcard opens.
 
 ```powershell
-node $preview wait --session $session.id --after $session.revision --timeout 60
 uv run --python 3.14 --script $cli reload $url
-uv run --python 3.14 --script $cli keyboard $url --field '#message' --watch '#action'
+uv run --python 3.14 --script $cli record $url --tap '#message' --watch '#action' --out artifacts/before
+$fixed = $url + '?fixed'
+uv run --python 3.14 --script $cli open $fixed
+uv run --python 3.14 --script $cli record $fixed --tap '#message' --then --wait 1.65 --then --viewport focused --then --tap '#action' --then --visible '#edit' --watch '#action' --out artifacts/after
 ```
+
+Open `frames.jpg` in each output directory. Use `timeline.json` for the touch receipts and viewport samples. The small colored squares visible during some taps are calibration markers. Use new output directories when repeating the test. For a closer look, [review a time range](../mobile-safari-testing/SKILL.md#review-a-recording) from either video. Before publishing, check for private URLs, notifications and keyboard suggestions.
+
+To try your own CSS changes instead, edit the original layout and save. Wait for the new revision with `node $preview wait --session $session.id --after $session.revision --timeout 60`, then reload the original URL in the foreground and measure again.
 
 Stop the session you started when finished. Skip this if you reused someone else's running preview.
 

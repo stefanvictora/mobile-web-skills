@@ -2,35 +2,71 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Keyboard check · Mobile Web Skills</title>
+<title>Postcard · Keyboard demo</title>
 <style>
   * { box-sizing: border-box }
-  body { margin: 0; background: #f5f6ef; color: #142e2a; font: 1rem/1.45 system-ui, sans-serif }
-  main { max-width: 32rem; margin: auto; padding: 1.5rem }
-  h1 { margin: 0 0 1rem; font-size: 1.8rem; letter-spacing: -.04em }
-  dl { display: flex; margin: 0 0 1.5rem; border-block: 1px solid #b9c9bf; padding: 1rem 0 }
+  body { margin: 0; background: #faf8f1; color: #152f4c; font: 1rem/1.4 system-ui, sans-serif }
+  main { max-width: 28rem; margin: auto; padding: 18px 22px 100px }
+  h1 { margin: 0 0 14px; font: bold 26px Georgia, serif; letter-spacing: -.04em }
+  .art { width: 100%; display: block; border-radius: 12px }
+  label { display: block; margin-top: 16px; font-size: 14px; font-weight: 600 }
+  input, button { display: block; width: 100%; font: 16px/1.4 system-ui, sans-serif; border-radius: 12px; color: inherit }
+  input { margin-top: 7px; padding: 12px; border: 1px solid #bbc5cc; background: white }
+  input:focus { outline: 2px solid #2756bf }
+  button { margin-top: 14px; padding: 14px; border: 0; font-weight: 600; background: #254fc4; color: white }
+  button:active { background: #123392 }
+  /* The broken version pins the action to the layout viewport, behind the keyboard. */
+  .pinned #action { position: fixed; bottom: 24px; width: min(404px, 100% - 44px) }
+  dl { display: flex; padding: 16px 0; margin-top: 24px; border-top: 1px solid #d5dadb }
   dl div { flex: 1 }
-  dt { font-size: .85rem }
-  dd { margin: 0; font-size: 1.6rem; font-weight: 650; font-variant-numeric: tabular-nums }
-  input, button { display: block; width: 100%; padding: .8rem 1rem; font: inherit; border-radius: .7rem }
-  input { margin-top: .4rem; border: 1px solid #73877b; background: white; color: inherit }
-  input:focus { outline: 3px solid #148064 }
-  button { position: fixed; bottom: 1.5rem; width: min(29rem, 100% - 3rem);
-           color: white; background: #12644e; font-weight: 600; border: 0 }
+  dt, a { color: #53647a; font-size: 14px }
+  dd { margin: 1px 0; font-weight: 600; font-variant-numeric: tabular-nums }
+  #note { font: italic 24px Georgia, serif; text-align: center; overflow-wrap: anywhere }
 </style>
 <main>
-  <h1>Keyboard check</h1>
-  <dl>
-    <div><dt>Layout height</dt><dd id="layout"></dd></div>
-    <div><dt>Visible height</dt><dd id="visual"></dd></div>
-  </dl>
-  <label>Test message
-    <input id="message" placeholder="Tap to open the keyboard" autocomplete="off">
-  </label>
-  <p>Can you still see the button at the bottom?</p>
-  <button id="action" type="button">Clear message</button>
+  <h1>Postcard</h1>
+  <svg class="art" viewBox="0 0 360 142" role="img" aria-label="A sailboat on Lake Garda at sunset">
+    <rect width="360" height="142" fill="#ffb384"/>
+    <circle cx="266" cy="52" r="32" fill="#fff1bc"/>
+    <path fill="#d97864" d="M0 66 64 42 122 67 162 56 202 70 245 54 277 62 360 32V99H0Z"/>
+    <path fill="#525484" d="M0 47 47 52 108 81 165 65 230 84 291 68 360 46V98H0Z"/>
+    <path fill="#233e65" d="M0 51 84 72 135 93H0M360 59 284 82 256 94H360"/>
+    <path fill="#3275ad" d="M0 92H360V142H0Z"/>
+    <path stroke="#87c7d7" stroke-width="2" d="M0 97h137m-55 10h94m79-9h105m-91 16h52M76 128h139m73 6h72"/>
+    <path fill="#fff4d5" d="M242 69v41h-29zm4 11 15 30h-15z"/>
+    <path fill="#192d54" d="M208 113h58l-9 7h-40z"/>
+    <path fill="#083f43" d="M0 99Q55 98 105 142H0ZM360 109Q339 108 294 142H360Z"/>
+    <g fill="#093b40">
+      <ellipse cx="20" cy="78" rx="8" ry="53"/><ellipse cx="39" cy="91" rx="6" ry="38"/>
+      <ellipse cx="339" cy="87" rx="7" ry="42"/>
+    </g>
+    <text x="54" y="46" font-family="Georgia, serif" font-style="italic" font-size="29" fill="#172f52">Lago di Garda</text>
+  </svg>
+  <form>
+    <label>Your message
+      <input id="message" value="Wish you were here!" autocomplete="off" autocorrect="off" spellcheck="false">
+    </label>
+    <button id="action">Preview postcard →</button>
+    <dl>
+      <div><dt>Layout height</dt><dd id="layout"></dd></div>
+      <div><dt>Visible height</dt><dd id="visual"></dd></div>
+    </dl>
+    <a id="switch" href="?fixed">Try the fixed layout</a>
+  </form>
+  <section hidden>
+    <p id="note"></p>
+    <button id="edit">Edit message</button>
+  </section>
 </main>
 <script>
+  const form = document.querySelector('form');
+  const preview = document.querySelector('section');
+  if (new URLSearchParams(location.search).has('fixed')) {
+    document.querySelector('#switch').href = location.pathname;
+    document.querySelector('#switch').textContent = 'Try the original layout';
+  } else {
+    form.classList.add('pinned');
+  }
   function measure() {
     document.querySelector('#layout').textContent = document.documentElement.clientHeight + ' px';
     document.querySelector('#visual').textContent = Math.round(visualViewport.height) + ' px';
@@ -38,6 +74,15 @@
   measure();
   visualViewport.addEventListener('resize', measure);
   window.addEventListener('resize', measure);
-  document.querySelector('#action').onclick = () => { document.querySelector('#message').value = ''; };
+  form.onsubmit = event => {
+    event.preventDefault();
+    document.querySelector('#note').textContent = document.querySelector('#message').value;
+    form.hidden = true;
+    preview.hidden = false;
+  };
+  document.querySelector('#edit').onclick = () => {
+    preview.hidden = true;
+    form.hidden = false;
+  };
 </script>
 </html>

@@ -2,6 +2,12 @@
 
 Preview a local web app on your phone and let your coding agent test it in Safari on a real iPhone or iPad.
 
+<p align="center">
+  <img src="docs/media/keyboard-demo.gif" width="640" alt="Two iPhone Safari recordings side by side. The keyboard hides the bottom button on the left. On the right, the agent taps the button under the field and the postcard opens.">
+</p>
+
+The same native tap opens the keyboard in both layouts. Moving **Preview postcard** into the form keeps it within reach. These two runs on one iPhone are synchronized and slowed down for comparison. [See the individual frames](#review-a-recording).
+
 | Skill | What you can ask for | What you need |
 | --- | --- | --- |
 | [mobile-web-preview](mobile-web-preview/SKILL.md) | Open an HTML prototype, watch a Vite build or share a local server over private HTTPS. | Node.js 22.13+ and Tailscale on the host, Tailscale on the phone |
@@ -31,16 +37,24 @@ For just one skill, keep only its name after `--skill`. If you prefer a manual i
 
 **Try both with the included [keyboard demo](examples/keyboard/index.html).** Start in this repository with an ordinary webpage open in Safari.
 
-> Preview only `examples/keyboard` in manual mode. On my connected iPhone, focus `#message` and check whether `#action` fits in the visible viewport. Report the measurements and stop the preview when done.
+> Preview only `examples/keyboard` in manual mode. On my connected iPhone, tap `#message` and check whether `#action` fits in the visible viewport. Repeat with `?fixed` and tap the button to verify that the postcard opens. Report the measurements and stop the preview.
 
-On a test iPhone, the keyboard hid the entire **Clear message** button. The layout height stayed constant, so measuring that alone would have missed the problem.
+In the recorded test the keyboard took up **303 CSS pixels**. Checking the layout height alone would have missed the change.
 
 | Height in CSS pixels | Before focus | Keyboard open |
 | --- | ---: | ---: |
 | Layout viewport | 699 | 699 |
-| Visual viewport | 699 | 369 |
+| Visual viewport | 699 | 396 |
 
-[Reproduce the measurement and retest a fix](docs/development.md#try-the-checkout-on-a-device).
+[Reproduce both runs](docs/development.md#try-the-checkout-on-a-device).
+
+## Review a recording
+
+The Safari skill saves a silent video, a timestamped contact sheet and a JSON timeline. Start with the sheet to find the moment a control disappears. In frame 108 the keyboard starts to cover the blue button. By frame 109 the button is hidden.
+
+[![Eight frames from the Safari skill showing the keyboard sliding over the pinned button between 1.817 and 1.967 seconds.](docs/media/keyboard-frames.jpg)](docs/media/keyboard-frames.jpg)
+
+The skill generated this sheet with [`review`](mobile-safari-testing/SKILL.md#review-a-recording) after we cropped the recording and hid the private preview address. Timestamps refer to that clip. Use [`record`](mobile-safari-testing/SKILL.md#record-a-keyboard-transition) to capture your own interaction.
 
 ## Compatibility
 
