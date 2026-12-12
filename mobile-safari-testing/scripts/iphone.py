@@ -27,6 +27,7 @@ from pymobiledevice3.services.web_protocol.session_protocol import SessionProtoc
 from pymobiledevice3.services.webinspector import SAFARI, WebinspectorService, WirTypes
 from pymobiledevice3.usbmux import list_devices
 from selector_tap import TapError, selector_gesture
+from sequence import run_steps
 from swipe import PATHS as SWIPE_PATHS, observe_after, swipe
 
 
@@ -74,7 +75,7 @@ def pinch_factor(value):
 @dataclass(frozen=True)
 class Step:
     kind: str
-    selector: str
+    selector: str | None
     direction: str | None
     duration: float
     factor: float | None
@@ -93,36 +94,75 @@ def tap_options(parser, kind, args):
     return count, .1 if args.interval is None else args.interval
 
 
-def finish_record_step(parser, args, *, required):
-    steps = args.steps
-    kinds = [name for name in ("tap", "double_tap", "long_press", "swipe", "pinch") if getattr(args, name) is not None]
-    if not kinds and not required and all(getattr(args, name) is None for name in ("selector", "duration", "factor", "axis", "count", "interval")):
+ACTIONS = ("tap", "double_tap", "long_press", "swipe", "pinch", "wait")
+OPTIONS = ("selector", "duration", "factor", "axis", "count", "interval")
+
+
+def finish_step(parser, args, *, required):
+    fields = {k: getattr(args, k) for k in ACTIONS + OPTIONS if getattr(args, k) is not None}
+    if not fields and not required:
         return  # Manual recording.
-    prefix = f"record step {len(steps) + 1}: "
+    prefix = f"step {len(args.steps) + 1}: "
+    kinds = fields.keys() & ACTIONS
     if len(kinds) != 1:
         parser.error(prefix + "choose one action per step, separated by --then")
-    kind = kinds[0].replace("_", "-")
-    if kind == "long-press" and args.selector is not None:
-        parser.error(prefix + "use --long-press CSS")
+    name, = kinds
+    kind = name.replace("_", "-")
+    allowed = {"tap": {"count", "interval"}, "double-tap": {"interval"}, "long-press": {"duration"},
+               "swipe": {"selector", "duration"}, "pinch": {"selector", "duration", "factor", "axis"},
+               "wait": set()}
+    extra = fields.keys() - {name} - allowed[kind]
+    if extra:
+        parser.error(prefix + f"unexpected options for {kind}: {sorted(extra)}")
+    if kind == "wait":
+        args.steps += (Step(kind, None, None, args.wait, None, None),)
+        return
     count, interval = tap_options(parser, kind, args)
-    if kind in ("tap", "double-tap") and (args.selector is not None or args.duration is not None):
-        parser.error(prefix + "use --tap CSS alone")
-    if kind != "pinch" and (args.factor is not None or args.axis is not None):
-        parser.error(prefix + "--factor and --axis require --pinch")
-    selector = args.tap or args.double_tap or args.long_press or args.selector
+    selector = args.selector if kind in ("swipe", "pinch") else fields[name]
     if not selector or not selector.strip():
-        parser.error(prefix + ("--tap requires CSS" if kind == "tap" else "supply --selector CSS"))
+        parser.error(prefix + "supply a nonempty CSS selector")
     factor = (args.factor or 2) if kind == "pinch" else None
     axis = (args.axis or "auto") if kind == "pinch" else None
     hold = (args.duration or .8) if kind == "long-press" else .05
-    args.steps = (*steps, Step(kind, selector, args.swipe or args.pinch, args.duration or .3, factor, axis, hold, count, interval))
+    args.steps += (Step(kind, selector, args.swipe or args.pinch, args.duration or .3, factor, axis, hold, count, interval),)
 
 
-class NextRecordStep(argparse.Action):
+class NextStep(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
-        finish_record_step(parser, namespace, required=True)
-        for field in ("tap", "double_tap", "long_press", "swipe", "pinch", "selector", "duration", "factor", "axis", "count", "interval"):
+        finish_step(parser, namespace, required=True)
+        for field in ACTIONS + OPTIONS:
             setattr(namespace, field, None)
+
+
+def read_steps(parser, args):
+    if args.steps or any(getattr(args, k) is not None for k in ACTIONS + OPTIONS):
+        parser.error("choose either --steps or inline actions")
+    try:
+        rows = json.loads(args.steps_file.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        parser.error(f"cannot read --steps: {exc}")
+    if not isinstance(rows, list) or not rows:
+        parser.error("--steps requires a nonempty JSON array")
+    for i, row in enumerate(rows, 1):
+        if not isinstance(row, dict):
+            parser.error(f"step {i}: expected a JSON object")
+        fields = {}
+        for key, value in row.items():
+            field = key.replace("-", "_")
+            if field not in ACTIONS + OPTIONS or field in fields:
+                parser.error(f"step {i}: invalid option {key}")
+            if field in ("duration", "wait", "interval", "factor", "count"):
+                if type(value) not in (int, float) or (field == "count" and type(value) is not int):
+                    parser.error(f"step {i}: expected numeric {key}")
+            elif not isinstance(value, str):
+                parser.error(f"step {i}: expected string {key}")
+            fields[field] = value
+        # Apply the same argparse choices, units and bounds as inline actions.
+        flags = ["--" + k.replace("_", "-") + "=" + str(v) for k, v in fields.items()]
+        parsed = parser.parse_args(["record", args.url, "--out", ".", *flags])
+        parsed.steps = args.steps
+        finish_step(parser, parsed, required=True)
+        args.steps = parsed.steps
 
 
 def arguments():
@@ -142,6 +182,7 @@ def arguments():
         "viewport": "measure the visible tab and selected elements",
         "keyboard": "open the URL, focus a text field and measure before/after",
         "screenshot": "capture the foreground test URL",
+        "run": "execute steps on one device connection, optionally record them",
         "record": "record a short device video with a frame sheet and viewport measurements",
         "tap": "perform a native screen tap on a CSS selector or normalized panel coordinates",
         "double-tap": "tap a CSS target twice",
@@ -149,19 +190,23 @@ def arguments():
         "swipe": "swipe one finger across the foreground test tab",
         "pinch": "move two fingers together or apart on the page or a CSS target",
     }.items():
-        cmd = commands.add_parser(action, help=description)
+        cmd = commands.add_parser(action, help=description, allow_abbrev=False)
+        sequence = action in ("run", "record")
         cmd.add_argument("url", type=parse_url)
-        if action in ("viewport", "keyboard", "record", "swipe", "pinch"):
+        if action in ("viewport", "keyboard", "run", "record", "swipe", "pinch"):
             cmd.add_argument("--watch", action="append", default=[], metavar="CSS")
-        if action == "record":
-            cmd.add_argument("--out", type=Path, required=True, metavar="NEW_DIR")
+        if sequence:
+            cmd.add_argument("--out" if action == "record" else "--record", dest="out", type=Path,
+                             required=action == "record", metavar="NEW_DIR")
+            cmd.add_argument("--steps", dest="steps_file", type=Path, help="JSON array of steps instead of inline flags")
+            cmd.add_argument("--wait", type=duration_seconds, metavar="SECONDS")
             cmd.set_defaults(steps=())
-            cmd.add_argument("--tap", metavar="CSS", help="tap this selector while recording")
+            cmd.add_argument("--tap", metavar="CSS", help="tap this selector")
             cmd.add_argument("--double-tap", metavar="CSS")
             cmd.add_argument("--long-press", metavar="CSS")
-            cmd.add_argument("--swipe", choices=SWIPE_PATHS, help="swipe on --selector while recording")
-            cmd.add_argument("--pinch", choices=("in", "out"), help="pinch on --selector while recording")
-            cmd.add_argument("--then", action=NextRecordStep, nargs=0, help="start the next gesture in the same clip")
+            cmd.add_argument("--swipe", choices=SWIPE_PATHS, help="swipe on --selector")
+            cmd.add_argument("--pinch", choices=("in", "out"), help="pinch on --selector")
+            cmd.add_argument("--then", action=NextStep, nargs=0, help="start the next step")
             cmd.add_argument("--seconds", type=float, default=3, help="seconds after the final gesture, or total if manual (0.25 to 12)")
         if action == "keyboard":
             cmd.add_argument("--field", required=True, metavar="CSS")
@@ -170,9 +215,9 @@ def arguments():
                              help="save the full PNG and a smaller FILE.preview.jpg alongside it")
             cmd.add_argument("--image", choices=("device", "page"), default="device",
                              help="device includes system UI; page crops WebKit content to the visual viewport")
-        if action in ("tap", "record"):
+        if action in ("tap", "run", "record"):
             cmd.add_argument("--count", type=int, help="number of taps on a CSS target (1–100)")
-        if action in ("tap", "double-tap", "record"):
+        if action in ("tap", "double-tap", "run", "record"):
             cmd.add_argument("--interval", type=float, help="seconds from release to next tap (default 0.1)")
         if action == "double-tap":
             cmd.add_argument("--selector", required=True, metavar="CSS")
@@ -180,7 +225,7 @@ def arguments():
         if action == "long-press":
             cmd.add_argument("--selector", required=True, metavar="CSS")
             cmd.add_argument("--duration", type=duration_seconds, default=.8)
-        if action in ("tap", "swipe", "pinch", "record"):
+        if action in ("tap", "swipe", "pinch", "run", "record"):
             cmd.add_argument("--selector", metavar="CSS", help="unique CSS selector in the visible document")
         if action == "tap":
             cmd.add_argument("x", nargs="?", type=float, help="0..1 in the panel's native orientation")
@@ -192,11 +237,11 @@ def arguments():
                              help="custom start and end, fractions of the whole screen from top left")
         if action == "pinch":
             cmd.add_argument("direction", choices=("in", "out"), help="in brings fingers together, out spreads them")
-        if action in ("pinch", "record"):
+        if action in ("pinch", "run", "record"):
             cmd.add_argument("--factor", type=pinch_factor, help="ratio of wide to narrow pinch spacing (default: 2)")
             cmd.add_argument("--axis", choices=("auto", "horizontal", "vertical"),
                              help="axis of finger travel (auto prefers the longer visible dimension)")
-        if action in ("swipe", "pinch", "record"):
+        if action in ("swipe", "pinch", "run", "record"):
             cmd.add_argument("--duration", type=duration_seconds, metavar="SECONDS",
                              help="drag time in seconds (default: 0.3, maximum: 12)")
     args = parser.parse_args()
@@ -210,8 +255,11 @@ def arguments():
         if not args.selector.strip():
             parser.error("--selector requires nonempty CSS")
         args.steps = (Step(args.action, args.selector, None, .3, None, None, args.duration),)
-    if args.action == "record":
-        finish_record_step(parser, args, required=bool(args.steps))
+    if args.action in ("run", "record"):
+        if args.steps_file:
+            read_steps(parser, args)
+        else:
+            finish_step(parser, args, required=args.action == "run" or bool(args.steps))
     if args.action == "pinch":
         args.factor = 2 if args.factor is None else args.factor
         args.axis = args.axis or "auto"
@@ -237,7 +285,7 @@ def arguments():
             parser.error("--start requires a finite nonnegative number")
         if args.seconds is not None and not (math.isfinite(args.seconds) and args.seconds > 0):
             parser.error("--seconds requires a finite positive number")
-    if args.action == "record" and not .25 <= args.seconds <= 12:
+    if args.action in ("run", "record") and not .25 <= args.seconds <= 12:
         parser.error("--seconds must lie between 0.25 and 12")
     if args.action in ("screenshot", "keyboard") and args.out and args.out.suffix.lower() != ".png":
         parser.error("--out requires a .png filename")
@@ -468,7 +516,7 @@ async def run(args):
     udid = devices[0].serial
     async with await create_using_usbmux(serial=udid, connection_type="USB", pair_timeout=12) as device:
         developer = await device.get_developer_mode_status()
-        needs_native = args.action in ("record", "long-press", "double-tap", "tap", "swipe", "pinch") or (getattr(args, "out", None) and args.image == "device")
+        needs_native = args.action in ("run", "record", "long-press", "double-tap", "tap", "swipe", "pinch") or (getattr(args, "out", None) and args.image == "device")
         if needs_native and not developer:
             raise ValueError("Developer Mode is off. Enable it for native input or full device PNGs. "
                              "Use --image page for a WebKit-only PNG.")
@@ -505,7 +553,9 @@ async def run(args):
                 metrics = await measure()
                 if not metrics["visible"]:
                     raise ValueError("Bring the test tab to the foreground in Safari.")
-                if args.action == "record":
+                if args.action == "run" and not args.out:
+                    return {**result, **await run_steps(args, udid, measure, evaluate_phase)}
+                if args.action in ("run", "record"):
                     from screen_record import record
                     return await record(args, udid, device.product_version, measure, evaluate_phase)
                 if getattr(args, "steps", None):

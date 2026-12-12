@@ -1,0 +1,85 @@
+"""Run a plan against one attached Safari tab, optionally on the video clock."""
+import asyncio
+
+from pymobiledevice3.remote.userspace_tunnel import UserspaceRsdTunnel
+
+from selector_tap import TapError, selector_gesture
+
+
+class Sequence:
+    def __init__(self, args, udid, measure, evaluate, clock):
+        self.args = args
+        self.udid = udid
+        self.measure = measure
+        self.evaluate = evaluate
+        self.clock = clock
+        self.results = []
+        self.index = 0
+        self.attempt = self.start = self.end = None
+
+    def begin(self):
+        self.start = self.clock()
+
+    def finish(self):
+        self.end = self.clock()
+
+    def failure(self, error):
+        error.details.update(completedSteps=len(self.results))
+        if self.index:
+            step = self.args.steps[self.index - 1]
+            error.details.update(step=self.index, type=step.kind, selector=step.selector, direction=step.direction,
+                                 attemptSeconds=self.attempt, startSeconds=self.start, endSeconds=self.end)
+        return error
+
+    async def execute(self, rsd):
+        for self.index, step in enumerate(self.args.steps, 1):
+            self.attempt = self.clock()
+            self.start = self.end = None
+            try:
+                result = await self.perform(step, rsd)
+            except TapError as exc:
+                raise self.failure(exc)
+            except (Exception, asyncio.CancelledError) as exc:
+                sent = False if self.start is None else (True if self.end is not None else None)
+                raise self.failure(TapError("step_failed", str(exc) or "Interrupted", dispatched=sent)) from exc
+            self.results.append({**result, "type": step.kind, "startSeconds": self.start, "endSeconds": self.end})
+
+    async def perform(self, step, rsd):
+        if step.kind == "wait":
+            self.begin()
+            await asyncio.sleep(step.duration)
+            self.finish()
+            return {"duration": step.duration, "dispatched": False}
+        deadline = self.clock() + 3
+        while True:
+            try:
+                return await selector_gesture(
+                    self.udid, self.args.url, step.selector, self.evaluate, step=step,
+                    direction=step.direction, duration=step.duration, factor=step.factor, axis=step.axis,
+                    measure=self.measure, rsd=rsd, on_dispatch=self.begin, on_complete=self.finish,
+                )
+            except TapError as exc:
+                details = exc.details
+                pending = details["error"] in ("target_moved", "target_unavailable", "target_obscured") or (
+                    details["error"] == "selector_count" and details.get("count") == 0)
+                if self.index == 1 or details["dispatched"] is not False or not pending or self.clock() >= deadline:
+                    raise
+                await asyncio.sleep(.15)
+
+
+async def run_steps(args, udid, measure, evaluate):
+    clock = asyncio.get_running_loop().time
+    origin = clock()
+    sequence = Sequence(args, udid, measure, evaluate, lambda: clock() - origin)
+    async with UserspaceRsdTunnel(serial=udid, remotepairing_fallback=False) as rsd:
+        try:
+            await sequence.execute(rsd)
+        except TapError as exc:
+            exc.details["steps"] = sequence.results
+            raise
+    result = {"steps": sequence.results, "completedSteps": len(sequence.results)}
+    try:
+        result["after"] = await measure()
+    except Exception as exc:
+        result["observationError"] = str(exc)
+    return result

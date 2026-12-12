@@ -17,6 +17,18 @@ def cli(action, *flags):
 
 
 class Actions(unittest.IsolatedAsyncioTestCase):
+    def test_run_inline_and_json_have_the_same_steps_with_optional_video(self):
+        plan = cli("run", "--tap", "#a", "--then", "--wait", ".15", "--then",
+                   "--double-tap", "#b", "--record", "clip")
+        self.assertEqual(plan.out, Path("clip"))
+        self.assertEqual(plan.steps[1].duration, .15)
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "actions.json"
+            path.write_text(json.dumps([{"tap": "#a"}, {"wait": .15}, {"double-tap": "#b"}]))
+            other = cli("run", "--steps", str(path))
+            self.assertIsNone(other.out)
+            self.assertEqual(plan.steps, other.steps)
+
     def test_double_and_rapid_taps_share_recording_options(self):
         plan = cli("record", "--double-tap", "#a", "--then", "--tap", "#b",
                    "--count", "4", "--interval", ".08", "--out", "clip")
