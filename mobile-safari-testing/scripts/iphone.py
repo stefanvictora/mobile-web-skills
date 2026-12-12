@@ -165,7 +165,7 @@ def read_steps(parser, args):
         args.steps = parsed.steps
 
 
-def arguments():
+def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--udid", default=os.environ.get("PYMOBILEDEVICE3_UDID"),
                         help="USB device when several are connected")
@@ -198,6 +198,7 @@ def arguments():
         if sequence:
             cmd.add_argument("--out" if action == "record" else "--record", dest="out", type=Path,
                              required=action == "record", metavar="NEW_DIR")
+            cmd.add_argument("--fast", action="store_true", help="pre-calibrate all targets before the first input")
             cmd.add_argument("--steps", dest="steps_file", type=Path, help="JSON array of steps instead of inline flags")
             cmd.add_argument("--wait", type=duration_seconds, metavar="SECONDS")
             cmd.set_defaults(steps=())
@@ -244,7 +245,7 @@ def arguments():
         if action in ("swipe", "pinch", "run", "record"):
             cmd.add_argument("--duration", type=duration_seconds, metavar="SECONDS",
                              help="drag time in seconds (default: 0.3, maximum: 12)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.action in ("tap", "double-tap"):
         count, interval = tap_options(parser, args.action, args)
         if count > 1 and not (args.selector or "").strip():

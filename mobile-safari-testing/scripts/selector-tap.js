@@ -34,7 +34,7 @@ function selectorGesture(url, selector, key, action, colors, direction, factor, 
     blocker ??= identify(top);
     return false;
   };
-  if (action === 'arm') {
+  if (action === 'arm' || action === 'park') {
     if (!state || state.el !== el || JSON.stringify(geometry()) !== state.geometry)
       return fail('target_moved', 'The document or viewport changed during calibration.');
     for (const {marker, x, y} of state.markers) {
@@ -43,6 +43,8 @@ function selectorGesture(url, selector, key, action, colors, direction, factor, 
         return fail('target_moved', 'A calibration marker moved.');
       marker.remove();
     }
+    state.markers.length = 0;
+    if (action === 'park') return true;
     if (!state.path.every(hittable))
       return fail('target_moved', 'The selected gesture is no longer hittable.', {blocker});
     window.addEventListener(startEvent, state.observe, {capture: true, passive: true});

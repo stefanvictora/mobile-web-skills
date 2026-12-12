@@ -17,6 +17,11 @@ def cli(action, *flags):
 
 
 class Actions(unittest.IsolatedAsyncioTestCase):
+    def test_fast_targets_are_explicit_and_opt_in(self):
+        plan = cli("run", "--fast", "--tap", "#first", "--then", "--tap", "#second")
+        self.assertTrue(plan.fast)
+        self.assertFalse(cli("run", "--tap", "#first").fast)
+
     def test_run_inline_and_json_have_the_same_steps_with_optional_video(self):
         plan = cli("run", "--tap", "#a", "--then", "--wait", ".15", "--then",
                    "--double-tap", "#b", "--record", "clip")

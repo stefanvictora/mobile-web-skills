@@ -4,7 +4,7 @@ import asyncio
 import io
 import re
 import uuid
-from contextlib import nullcontext, suppress
+from contextlib import asynccontextmanager, nullcontext, suppress
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageCms
@@ -93,13 +93,31 @@ def pinch_paths(first, last, direction, factor):
     return (*first, *near_first), (*last, *near_last)
 
 
-async def selector_gesture(udid, url, selector, evaluate_phase, *, direction=None, duration=.3, factor=None, axis=None,
-                           measure=None, rsd=None, on_dispatch=None, on_complete=None, step=None):
-    from pymobiledevice3.remote.core_device.device_info import DeviceInfoService, select_display
+@asynccontextmanager
+async def touch_services(rsd):
+    from pymobiledevice3.remote.core_device.device_info import DeviceInfoService
     from pymobiledevice3.remote.core_device.hid_service import IndigoHIDService
     from pymobiledevice3.remote.core_device.screen_capture_service import ScreenCaptureService
+
+    async with DeviceInfoService(rsd) as info, ScreenCaptureService(rsd) as capture, IndigoHIDService(rsd) as hid:
+        yield info, capture, hid
+
+
+async def selector_gesture(udid, url, selector, evaluate_phase, *, rsd=None, **options):
     from pymobiledevice3.remote.userspace_tunnel import UserspaceRsdTunnel
 
+    connection = nullcontext(rsd) if rsd is not None else UserspaceRsdTunnel(serial=udid, remotepairing_fallback=False)
+    async with connection as device, touch_services(device) as services:
+        async with prepare_gesture(services, url, selector, evaluate_phase, **options) as send:
+            return await send()
+
+
+@asynccontextmanager
+async def prepare_gesture(services, url, selector, evaluate_phase, *, direction=None, duration=.3, factor=None,
+                          axis=None, measure=None, on_dispatch=None, on_complete=None, step=None):
+    from pymobiledevice3.remote.core_device.device_info import select_display
+
+    info, capture, hid = services
     key = "__iphone_gesture_" + uuid.uuid4().hex
     gesture = "pinch" if factor is not None else ("swipe" if direction else "tap")
 
@@ -109,72 +127,73 @@ async def selector_gesture(udid, url, selector, evaluate_phase, *, direction=Non
             raise TapError(**value)
         return value
 
-    dispatched = False
+    async def send():
+        dispatched = False
+        try:
+            await phase("arm")
+            if on_dispatch is not None:
+                on_dispatch()
+            dispatched = None  # The device may receive the command even if this await fails.
+            if gesture == "pinch":
+                await hid.drag(*first, second=second, duration=duration)
+            elif direction:
+                await hid.drag(*point, *end, duration=duration)
+            elif step and step.count > 1:
+                clock = asyncio.get_running_loop().time
+                starts = []
+                origin = clock()
+                for i in range(step.count):
+                    if i:
+                        await asyncio.sleep(step.interval)
+                    starts.append(clock() - origin)
+                    await hid.tap(*point)
+                result.update(count=step.count, interval=step.interval, tapStartSeconds=starts)
+            elif step and step.kind == "long-press":
+                result.update(input="native-panel-long-press", hold=step.hold)
+                await hid.tap(*point, hold=step.hold)
+            else:
+                await hid.tap(*point)
+            dispatched = True
+            if on_complete is not None:
+                on_complete()
+            for _ in range(10):
+                receipt = await phase("receipt")
+                if receipt:
+                    if not receipt["hitTarget"]:
+                        raise TapError("wrong_target", "Safari observed a touch on another element.",
+                                       dispatched=True, receipt=receipt)
+                    return {**result, "dispatched": True, "receipt": receipt}
+                await asyncio.sleep(.075)
+            raise TapError("unconfirmed", "Safari did not confirm the touch.", dispatched=True)
+        except (Exception, asyncio.CancelledError) as exc:
+            if isinstance(exc, TapError):
+                exc.details["dispatched"] = dispatched
+                raise
+            raise TapError(f"{gesture}_failed" if dispatched is False else "unconfirmed",
+                   str(exc) or "The operation timed out.", dispatched=dispatched) from exc
+
     try:
         prepared = await phase("prepare")
-        connection = nullcontext(rsd) if rsd is not None else UserspaceRsdTunnel(serial=udid, remotepairing_fallback=False)
-        async with connection as rsd:
-            async with (DeviceInfoService(rsd) as info, ScreenCaptureService(rsd) as capture,
-                        IndigoHIDService(rsd) as hid):
-                display = select_display(await info.get_display_info())
-                reply = await capture.capture_screenshot(display.get("uniqueId"))
-                with Image.open(io.BytesIO(reply["image"])) as image:
-                    point = await asyncio.to_thread(panel_point, image, display)
-                    if direction:
-                        end = await asyncio.to_thread(panel_point, image, display, endpoint=True)
-                result = {"selector": selector, **prepared}
-                if direction:
-                    result.update(input=f"native-panel-{gesture}", direction=direction, duration=duration,
-                                  orientation=display["currentOrientation"], before=await measure())
-                else:
-                    result.update(input="native-panel-tap", point=point)
-                if gesture == "pinch":
-                    first, second = pinch_paths(point, end, direction, factor)
-                    result["factor"] = factor
-                latest = select_display(await info.get_display_info())
-                if any(display.get(k) != latest.get(k) for k in ("displayId", "currentOrientation", "nativeSize")):
-                    raise TapError("display_changed", "Display changed during calibration.")
-                await phase("arm")
-                if on_dispatch is not None:
-                    on_dispatch()
-                dispatched = None  # The device may receive the command even if this await fails.
-                if gesture == "pinch":
-                    await hid.drag(*first, second=second, duration=duration)
-                elif direction:
-                    await hid.drag(*point, *end, duration=duration)
-                elif step and step.count > 1:
-                    clock = asyncio.get_running_loop().time
-                    starts = []
-                    origin = clock()
-                    for i in range(step.count):
-                        if i:
-                            await asyncio.sleep(step.interval)
-                        starts.append(clock() - origin)
-                        await hid.tap(*point)
-                    result.update(count=step.count, interval=step.interval, tapStartSeconds=starts)
-                elif step and step.kind == "long-press":
-                    result.update(input="native-panel-long-press", hold=step.hold)
-                    await hid.tap(*point, hold=step.hold)
-                else:
-                    await hid.tap(*point)
-                dispatched = True
-                if on_complete is not None:
-                    on_complete()
-                for _ in range(10):
-                    receipt = await phase("receipt")
-                    if receipt:
-                        if not receipt["hitTarget"]:
-                            raise TapError("wrong_target", "Safari observed a touch on another element.",
-                                           dispatched=True, receipt=receipt)
-                        return {**result, "dispatched": True, "receipt": receipt}
-                    await asyncio.sleep(.075)
-                raise TapError("unconfirmed", "Safari did not confirm the touch.", dispatched=True)
-    except (Exception, asyncio.CancelledError) as exc:
-        if isinstance(exc, TapError):
-            exc.details["dispatched"] = dispatched
-            raise
-        raise TapError(f"{gesture}_failed" if dispatched is False else "unconfirmed",
-                       str(exc) or "The operation timed out.", dispatched=dispatched) from exc
+        display = select_display(await info.get_display_info())
+        reply = await capture.capture_screenshot(display.get("uniqueId"))
+        with Image.open(io.BytesIO(reply["image"])) as image:
+            point = await asyncio.to_thread(panel_point, image, display)
+            if direction:
+                end = await asyncio.to_thread(panel_point, image, display, endpoint=True)
+        result = {"selector": selector, **prepared}
+        if direction:
+            result.update(input=f"native-panel-{gesture}", direction=direction, duration=duration,
+                          orientation=display["currentOrientation"], before=await measure())
+        else:
+            result.update(input="native-panel-tap", point=point)
+        if gesture == "pinch":
+            first, second = pinch_paths(point, end, direction, factor)
+            result["factor"] = factor
+        latest = select_display(await info.get_display_info())
+        if any(display.get(k) != latest.get(k) for k in ("displayId", "currentOrientation", "nativeSize")):
+            raise TapError("display_changed", "Display changed during calibration.")
+        await phase("park")
+        yield send
     finally:
         with suppress(Exception):
             await asyncio.wait_for(phase("cleanup"), 2)

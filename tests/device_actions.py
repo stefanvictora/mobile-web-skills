@@ -1,7 +1,12 @@
 """Exercise native actions exclusively in a dedicated iPhone test tab."""
 import asyncio
 
-from device_selector_tap import cli, inspect
+from device_selector_tap import iphone, inspect
+
+
+async def cli(*args):
+    return await iphone.run(iphone.arguments(list(args)))
+
 
 URL = "https://www.selenium.dev/selenium/web/web-form.html?iphone-actions=1"
 FIXTURE = """() => {
@@ -29,6 +34,12 @@ async def main():
         events = await inspect("() => events", URL)
         assert [e[1] for e in events] == ["a"] * 2 + ["b"] * 6, events
         assert events[6][2] - events[2][2] < 650, events
+        result = await cli("run", URL, "--fast", "--tap", "#a", "--then", "--wait", ".06",
+                           "--then", "--tap", "#b")
+        assert result["completedSteps"] == 3, result
+        events = await inspect("() => events.slice(-4)", URL)
+        assert [e[1] for e in events] == ["a", "a", "b", "b"], events
+        assert 45 <= events[2][2] - events[1][2] < 500, events
         print(events, flush=True)
     finally:
         await cli("reload", URL)

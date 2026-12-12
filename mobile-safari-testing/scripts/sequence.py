@@ -1,9 +1,10 @@
 """Run a plan against one attached Safari tab, optionally on the video clock."""
 import asyncio
+from contextlib import AsyncExitStack
 
 from pymobiledevice3.remote.userspace_tunnel import UserspaceRsdTunnel
 
-from selector_tap import TapError, selector_gesture
+from selector_tap import TapError, prepare_gesture, touch_services
 
 
 class Sequence:
@@ -32,11 +33,36 @@ class Sequence:
         return error
 
     async def execute(self, rsd):
+        async with AsyncExitStack() as stack:
+            services = await stack.enter_async_context(touch_services(rsd))
+            prepared = {}
+            if self.args.fast:
+                for self.index, step in enumerate(self.args.steps, 1):
+                    if step.kind == "wait":
+                        continue
+                    self.attempt = self.clock()
+                    try:
+                        prepared[self.index] = await stack.enter_async_context(self.prepare(services, step))
+                    except TapError as exc:
+                        raise self.failure(exc)
+            await self.play(services, prepared)
+
+    def prepare(self, services, step):
+        return prepare_gesture(
+            services, self.args.url, step.selector, self.evaluate, step=step,
+            direction=step.direction, duration=step.duration, factor=step.factor, axis=step.axis,
+            measure=self.measure, on_dispatch=self.begin, on_complete=self.finish,
+        )
+
+    async def play(self, services, prepared):
         for self.index, step in enumerate(self.args.steps, 1):
             self.attempt = self.clock()
             self.start = self.end = None
             try:
-                result = await self.perform(step, rsd)
+                if self.index in prepared:
+                    result = await prepared[self.index]()
+                else:
+                    result = await self.perform(step, services)
             except TapError as exc:
                 raise self.failure(exc)
             except (Exception, asyncio.CancelledError) as exc:
@@ -44,7 +70,7 @@ class Sequence:
                 raise self.failure(TapError("step_failed", str(exc) or "Interrupted", dispatched=sent)) from exc
             self.results.append({**result, "type": step.kind, "startSeconds": self.start, "endSeconds": self.end})
 
-    async def perform(self, step, rsd):
+    async def perform(self, step, services):
         if step.kind == "wait":
             self.begin()
             await asyncio.sleep(step.duration)
@@ -53,11 +79,8 @@ class Sequence:
         deadline = self.clock() + 3
         while True:
             try:
-                return await selector_gesture(
-                    self.udid, self.args.url, step.selector, self.evaluate, step=step,
-                    direction=step.direction, duration=step.duration, factor=step.factor, axis=step.axis,
-                    measure=self.measure, rsd=rsd, on_dispatch=self.begin, on_complete=self.finish,
-                )
+                async with self.prepare(services, step) as send:
+                    return await send()
             except TapError as exc:
                 details = exc.details
                 pending = details["error"] in ("target_moved", "target_unavailable", "target_obscured") or (
