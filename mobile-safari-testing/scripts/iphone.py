@@ -12,12 +12,14 @@ import shutil
 import sys
 import tempfile
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
 from PIL import Image
 from screenshot_preview import write_screenshot_preview
 from pymobiledevice3.lockdown import create_using_usbmux
+from pymobiledevice3.remote.core_device.screen_capture_service import ScreenCaptureService
+from pymobiledevice3.remote.userspace_tunnel import UserspaceRsdTunnel
 from pymobiledevice3.services.web_protocol.cdp_target import CdpTarget
 from pymobiledevice3.services.web_protocol.session_protocol import SessionProtocol
 from pymobiledevice3.services.webinspector import SAFARI, WebinspectorService, WirTypes
@@ -208,7 +210,7 @@ def publish_screenshot(png, jpeg, out, preview_out):
         os.close(fd)
 
 
-async def capture(target, udid, url, metrics, out, kind, field=None):
+async def capture(target, udid, url, metrics, out, kind, field=None, *, screen=None):
     out = out.resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
     guard = "location.href === " + json.dumps(url) + " && document.visibilityState === 'visible'"
@@ -216,7 +218,12 @@ async def capture(target, udid, url, metrics, out, kind, field=None):
         raise ValueError("The test tab left the foreground before capture.")
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
         path = Path(tmp) / "capture.png"
-        if kind == "device":
+        if kind == "device" and screen is not None:
+            display = await screen.active_display_unique_id()
+            reply = await screen.capture_screenshot(display)
+            path.write_bytes(reply["image"])
+        elif kind == "device":
+            # Older devices without CoreDevice still use the developer screenshot command.
             await native(udid, "dvt", "screenshot", str(path))
         else:
             v = metrics["visual"]
@@ -283,7 +290,7 @@ async def run(args):
             if args.action == "doctor":
                 return await device_report(inspector, device.product_version, developer, args.url)
             item = await get_tab(inspector, args.url, args.action in ("open", "keyboard"))
-            async with attached(inspector, item) as target:
+            async with attached(inspector, item) as target, AsyncExitStack() as resources:
                 if args.action == "reload":
                     await reload_tab(target, args.url)
                 selectors = list(getattr(args, "watch", []))
@@ -297,6 +304,19 @@ async def run(args):
 
                 async def measure():
                     return await evaluate(target, measurement)
+
+                # Lazily connect once for standalone captures or screenshot-only scenarios.
+                # Native gestures already have a capture service for calibration.
+                screen = None
+
+                async def screenshot(path, metrics, existing=None):
+                    nonlocal screen
+                    if existing is None and screen is None and int(device.product_version.split(".")[0]) >= 17:
+                        rsd = await resources.enter_async_context(
+                            UserspaceRsdTunnel(serial=udid, remotepairing_fallback=False))
+                        screen = await resources.enter_async_context(ScreenCaptureService(rsd))
+                    return await capture(target, udid, args.url, metrics, path, "device",
+                                         getattr(args, "field", None), screen=existing or screen)
 
                 if args.action == "inspect":
                     report = await inspect_controls(evaluate_phase, args.url, args.selector, args.limit)
@@ -316,9 +336,6 @@ async def run(args):
                 if args.action in ("wait", "type", "key"):
                     return {**result, **await run_steps(args, udid, measure, evaluate_phase)}
                 if args.action in ("trace", "run", "record"):
-                    async def screenshot(path, metrics):
-                        return await capture(target, udid, args.url, metrics, path, "device")
-
                     plan = await run_plan(args, udid, device.product_version, measure, evaluate_phase,
                                           lambda: reload_tab(target, args.url), screenshot)
                     return {**result, **plan}
@@ -345,8 +362,11 @@ async def run(args):
                         raise ValueError("The target field lost focus before measurement.")
                 result["viewport"] = metrics
                 if getattr(args, "out", None):
-                    result["screenshot"] = await capture(target, udid, args.url, metrics, args.out,
-                                                         args.image, getattr(args, "field", None))
+                    if args.image == "device":
+                        result["screenshot"] = await screenshot(args.out, metrics)
+                    else:
+                        result["screenshot"] = await capture(target, udid, args.url, metrics, args.out,
+                                                             args.image, getattr(args, "field", None))
                 return result
 
 

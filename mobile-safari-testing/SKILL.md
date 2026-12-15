@@ -89,7 +89,7 @@ Invoke-IPhone review artifacts/dialog --step 'Close dialog' --out artifacts/clos
 
 Use `run --help` for examples and `--check` to validate syntax offline. It cannot verify selectors or device access. Inline steps take `--name 'Close dialog'` and `--screenshot 'Dialog visible'`. A screenshot label becomes its step name by default. Names are included in output, so keep them free of private data.
 
-Without video, `--screenshots NEW_DIR` captures the full device at each checkpoint. During recording the CLI exports the video frame displayed at the checkpoint's estimated timestamp after recording ends. Check `screenshot.index` and `screenshot.seconds` for the actual frame. Both modes write numbered PNGs with JPEG previews. Wait for the state you want before taking a screenshot.
+Without video, `--screenshots NEW_DIR` captures the full device at each checkpoint. Put several screenshots in one run to reuse the device connection. During recording the CLI exports the video frame displayed at the checkpoint's estimated timestamp after recording ends. Check `screenshot.index` and `screenshot.seconds` for the actual frame. Both modes write numbered PNGs with JPEG previews. Wait for the state you want before taking a screenshot.
 
 The first run uses the current page. Further runs reload it unless you pass `--keep-state`. Reloading preserves persisted app and server data. Repeat only scenarios safe to replay. Multiple recordings use separate `run-001`, `run-002` directories. Check `passed`, `failed` and `runs`. A failure exits nonzero and prints JSON to stderr. Unknown dispatch or a setup failure can end the series early. Inspect `step`, `completedSteps`, `dispatched` and the last observed `state` before retrying.
 
@@ -200,7 +200,9 @@ If a step fails after video has started, `record` exits with an error and return
 
 ## Review a recording
 
-For a recording directory, use `review DIR --step 'Close dialog' --out NEW_DIR` to select the named step with 0.1 seconds of lead-in and 1.5 seconds of follow-up. Override the window length with `--seconds`. A named failure can also be reviewed in a partial recording.
+Use `review DIR --out NEW_DIR` to regenerate the automatic sheet from a recording directory. The sheet prioritizes motion around inputs and includes adjacent frames around delayed jumps when space permits. Waits and measurements share the preceding input's window. For evenly spaced samples across the whole clip add `--start 0`.
+
+Use `review DIR --step 'Close dialog' --out NEW_DIR` to select the named step with 0.1 seconds of lead-in and 1.5 seconds of follow-up. Override the window length with `--seconds`. A named failure can also be reviewed in a partial recording.
 
 Add `--show-touches` to an automated recording or to `review DIR` to generate a separate, full-length `touches.mp4`. Its rings illustrate completed gestures using calibrated paths and approximate host timing. Use the original `video.mp4` for timing analysis and Safari receipts to verify contact. Manual touches are unavailable.
 

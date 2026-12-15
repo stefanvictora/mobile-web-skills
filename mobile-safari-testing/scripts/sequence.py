@@ -5,6 +5,7 @@ import uuid
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from pathlib import Path
 
+from pymobiledevice3.remote.core_device.screen_capture_service import ScreenCaptureService
 from pymobiledevice3.remote.userspace_tunnel import UserspaceRsdTunnel
 
 from selector_tap import TapError, prepare_gesture, touch_services
@@ -99,6 +100,9 @@ class Sequence:
             services = None
             if any(s.touch for s in self.args.steps):
                 services = await stack.enter_async_context(touch_services(rsd))
+            self.screen = services[1] if services else None
+            if self.screen is None and rsd is not None and getattr(self.args, "screenshots", None):
+                self.screen = await stack.enter_async_context(ScreenCaptureService(rsd))
             if any(s.kind in ("type", "key") for s in self.args.steps):
                 # The recorder already owns a running display stream.
                 session = hid.UniversalHIDServiceService(rsd) if getattr(self.args, "out", None) else hid.touch_session(rsd)
@@ -155,7 +159,7 @@ class Sequence:
             result = {"label": step.value, "viewport": metrics, "dispatched": False}
             if step.kind == "screenshot" and not self.args.out:
                 path = self.args.screenshots / f"step-{self.index:03}.png"
-                result["screenshot"] = await self.screenshot(path, metrics)
+                result["screenshot"] = await self.screenshot(path, metrics, self.screen)
             self.finish()
             return result
         if step.kind in ("type", "key"):

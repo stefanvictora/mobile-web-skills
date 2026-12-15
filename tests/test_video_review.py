@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mobile-safari-test
 from iphone import arguments
 from screen_record import CLOCK, VideoCapture, record, write_mp4
 from selector_tap import TapError
-from video_review import inspect_clip, review_file, review_video, transition_frames
+from video_review import inspect_clip, review_file, review_video, scenario_frames, transition_frames
 from touch_video import contacts
 
 
@@ -183,6 +183,36 @@ class VideoTests(unittest.TestCase):
         changes = [0, 0, 12, 0, 50, 20, 0]
         self.assertIn(4, transition_frames(times, changes, .2, 3.2))
 
+    def test_waits_and_measurements_leave_room_for_the_delayed_layout_jump(self):
+        times = [i / 100 for i in range(400)]
+        changes = [0] * len(times)
+        changes[45:52] = changes[235:242] = [100, 800, 90, 75, 50, 30, 20]
+        changes[263] = 2  # A blinking caret during the pause.
+        changes[280] = 120
+        taps = [{"startSeconds": at, "endSeconds": at + .07, "dispatched": True} for at in (.25, 2.15)]
+        observation = {"dispatched": False, "startSeconds": 2.23, "endSeconds": 3.48}
+        steps = [*taps, {**observation, "type": "wait"}, {**observation, "type": "viewport"}]
+        selected = scenario_frames(times, changes, steps, None)
+        self.assertEqual(selected, scenario_frames(times, changes, taps, None))
+        self.assertLessEqual(len(selected), 12)
+        self.assertTrue({279, 280}.issubset(selected))
+        self.assertTrue(any(45 <= i <= 51 for i in selected))
+        self.assertTrue(any(235 <= i <= 241 for i in selected))
+
+    def test_many_inputs_still_show_motion_and_the_failure_frame(self):
+        times = [i / 10 for i in range(180)]
+        changes = [0] * len(times)
+        steps = []
+        for i in range(16):
+            steps.append({"startSeconds": i + .2, "endSeconds": i + .3, "dispatched": True})
+            changes[10*i + 5] = 900
+        for count in (6, 9, 16):
+            selected = scenario_frames(times, changes, steps[:count], {"error": "wait_timeout"})
+            self.assertLessEqual(len(selected), 12)
+            self.assertEqual(selected[-1], len(times) - 1)
+            self.assertIn(5, selected)
+            self.assertIn(10 * (count - 1) + 5, selected)
+
     def test_device_packets_to_variable_rate_mp4_and_rotated_sheet(self):
         capture = VideoCapture()
         for pkt in video_packets():
@@ -205,6 +235,21 @@ class VideoTests(unittest.TestCase):
             self.assertTrue(Path(report["timeline"]).is_file())
             with self.assertRaises(ValueError):
                 review_file(path, dest, 0, None)
+
+    def test_explicit_start_zero_overrides_automatic_selection_for_a_recording(self):
+        capture = VideoCapture()
+        for packet in video_packets():
+            capture.receive(packet, 10.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            write_mp4(folder / "video.mp4", capture, 0, .7)
+            (folder / "timeline.json").write_text(json.dumps({"gestures": [
+                {"type": "tap", "dispatched": True, "startSeconds": .51, "endSeconds": .55}
+            ]}))
+            for name, flags, expected in (("auto", [], [3]), ("full", ["--start", "0"], [0, 1, 2, 3])):
+                args = arguments(["review", tmp, "--out", str(folder / name), *flags])
+                report = review_file(args.video, args.out, args.start, args.seconds)
+                self.assertEqual([frame["index"] for frame in report["sheetFrames"]], expected)
 
     def test_packet_gap_aborts_and_invalid_clip_is_not_published(self):
         capture = VideoCapture()

@@ -13,6 +13,27 @@ import iphone
 
 
 class ScreenshotPreviewTests(unittest.IsolatedAsyncioTestCase):
+    async def test_direct_capture_uses_active_display_and_checks_foreground_before_publish(self):
+        screen = AsyncMock()
+        screen.active_display_unique_id.return_value = "active"
+        buffer = io.BytesIO()
+        Image.new("RGB", (120, 240), "blue").save(buffer, "PNG")
+        screen.capture_screenshot.return_value = {"image": buffer.getvalue()}
+        metrics = {"visible": True, "visual": {"height": 700}}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(iphone, "native") as native:
+            out = Path(tmp) / "screen.png"
+            args = (AsyncMock(), "device", "https://example.test/", metrics, out, "device")
+            with patch.object(iphone, "evaluate", side_effect=[True, {"visible": False}]):
+                with self.assertRaisesRegex(ValueError, "foreground"):
+                    await iphone.capture(*args, screen=screen)
+            self.assertEqual(list(out.parent.iterdir()), [])
+            with patch.object(iphone, "evaluate", side_effect=[True, metrics]):
+                result = await iphone.capture(*args, screen=screen)
+            screen.capture_screenshot.assert_awaited_with("active")
+            native.assert_not_called()
+            self.assertEqual(out.read_bytes(), buffer.getvalue())
+            self.assertTrue(Path(result["preview"]["path"]).is_file())
+
     async def test_device_and_page_return_preview_and_original_from_the_same_capture(self):
         metrics = {"visible": True, "visual": {"pageLeft": 0, "pageTop": 0, "width": 390, "height": 369},
                    "elements": [{"focused": True}]}

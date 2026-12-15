@@ -318,13 +318,14 @@ def arguments(argv=None):
     doctor.add_argument("url", nargs="?", type=parse_url, help="check the foreground tab without opening a page")
     review = commands.add_parser("review", help="inspect a recording directory or local MOV/MP4 offline",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        description="Create frames.jpg and timeline.json offline. Keep the original video unchanged.",
+        description="Create frames.jpg and timeline.json offline. Recording directories highlight motion around inputs.\n"
+                    "Use --step or a time range for evenly spaced samples. The original video stays unchanged.",
         epilog="  iphone.py review artifacts/demo --step 'Dismiss keyboard' --out artifacts/detail\n"
                "  iphone.py review clip.mov --start 1.2 --seconds 0.6 --out artifacts/detail")
     review.add_argument("video", type=Path, help="recording directory or MOV/MP4 file")
     review.add_argument("--out", type=Path, required=True, metavar="NEW_DIR", help="new directory for the review")
     window = review.add_mutually_exclusive_group()
-    window.add_argument("--start", type=float, default=0, metavar="SECONDS", help="start of review window (default 0)")
+    window.add_argument("--start", type=float, metavar="SECONDS", help="sample evenly from this time, e.g. 0 for the full clip")
     window.add_argument("--step", help="exact step name in a recording directory, includes 0.1s before and 1.5s after")
     review.add_argument("--seconds", type=float, help="override length of the window shown on the sheet")
     review.add_argument("--show-touches", action="store_true", help="render touches.mp4 for the entire recording directory")
@@ -498,7 +499,7 @@ def arguments(argv=None):
         elif not all(n is not None and 0 <= n <= 1 for n in (args.x, args.y)):
             parser.error("tap requires --selector CSS or two coordinates in [0, 1]")
     if args.action == "review":
-        if not math.isfinite(args.start) or args.start < 0:
+        if args.start is not None and (not math.isfinite(args.start) or args.start < 0):
             parser.error("--start requires a finite nonnegative number")
         if args.seconds is not None and not (math.isfinite(args.seconds) and args.seconds > 0):
             parser.error("--seconds requires a finite positive number")

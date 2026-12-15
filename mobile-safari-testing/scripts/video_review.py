@@ -59,17 +59,56 @@ def transition_frames(times, changes, at, ended_at=None, *, limit=12, next_start
     if next_start is not None:
         end = min(end, next_start - .1)
     last = max(first, bisect.bisect_right(times, end) - 1)
-    total = sum(changes[first + 1:last + 1])
-    if not total:
-        return sorted({first, last}) if next_start is not None or limit != 12 else []
     selected = {first, last}
+    peak_index = max(range(first + 1, last + 1), key=changes.__getitem__, default=first)
+    peak = changes[peak_index] if peak_index > first else 0
+    # With only one or two slots per input, prioritize the strongest change.
+    if limit == 1:
+        return [peak_index if peak else last]
+    if limit == 2 and peak and peak_index < last:
+        return [peak_index, last]
+    if not peak or limit == 2:
+        return sorted(selected)
+
+    # A second layout jump after a pause needs the images on both sides.
+    # Ignore tiny changes such as a blinking caret when identifying pauses.
+    motion = [i for i in range(first + 1, last + 1) if changes[i] >= peak * .01]
+    jumps = [i for prev, i in zip(motion, motion[1:])
+             if times[i] - times[prev] >= .15 and changes[i] >= peak * .1]
+    if limit >= 4 and jumps:
+        jump = max(jumps, key=changes.__getitem__)
+        selected.update((jump - 1, jump))
+
+    # Soften single-frame cuts so slower motion gets a share of the remaining slots.
+    weights = [(i, math.sqrt(changes[i])) for i in motion if i not in selected]
+    total = sum(weight for _, weight in weights)
+    slots = limit - len(selected)
     cumulative = 0
     step = 1
-    for i in range(first + 1, last + 1):
-        cumulative += changes[i]
-        while step <= limit - 2 and cumulative >= total * step / (limit - 1):
+    for i, weight in weights:
+        cumulative += weight
+        while step <= slots and cumulative >= total * step / (slots + 1):
             selected.add(i)
             step += 1
+    return sorted(selected)
+
+
+def scenario_frames(times, changes, steps, failure):
+    # Waiting, checking a condition or measuring layout does not end an animation.
+    inputs = [s for s in steps if s.get("dispatched") is True]
+    if not inputs:
+        return []
+    selected = {len(times) - 1} if failure else set()
+    available = 12 - len(selected)
+    indices = range(len(inputs))
+    if len(inputs) > available:
+        indices = [round(i * (len(inputs) - 1) / (available - 1)) for i in range(available)]
+    base, extra = divmod(available, len(indices))
+    for i in indices:
+        action = inputs[i]
+        following = inputs[i + 1]["startSeconds"] if i + 1 < len(inputs) else None
+        selected.update(transition_frames(times, changes, action["startSeconds"], action["endSeconds"],
+                                          limit=base + (i < extra), next_start=following))
     return sorted(selected)
 
 
@@ -84,22 +123,15 @@ def save_checkpoint(frame, index, seconds, number, directory, destination):
             "path": str(destination / png.name), "preview": {"path": str(destination / jpeg.name), **preview}}
 
 
-def review_video(source, directory, *, start=0, seconds=None, tap_time=None, gesture_window=None, gesture_windows=None,
-                 steps=(), destination=None, label=None, failure=None):
-    windows = list(gesture_windows or [])
-    if not windows and gesture_window:
-        windows = [gesture_window]
-    if not windows and tap_time is not None:
-        windows = [(tap_time, tap_time)]
-    times, duration, changes = inspect_clip(source, score_motion=bool(windows))
+def review_video(source, directory, *, start=None, seconds=None, steps=(), destination=None, label=None, failure=None):
+    automatic = start is None and seconds is None and any(s.get("dispatched") is True for s in steps)
+    if start is None:
+        start = 0
+    times, duration, changes = inspect_clip(source, score_motion=automatic)
     if start >= duration and start > 0:
         raise ValueError("The selected time window starts beyond the end of the video.")
     end = duration if seconds is None else min(duration, start + seconds)
-    selected = set()
-    for i, window in enumerate(windows):
-        next_start = windows[i + 1][0] if i + 1 < len(windows) else None
-        selected.update(transition_frames(times, changes, *window, limit=max(2, 12 // len(windows)), next_start=next_start))
-    selected = sorted(selected)
+    selected = scenario_frames(times, changes, steps, failure) if automatic else []
     if not selected:
         points = [start + (end - start) * i / 11 for i in range(12)]
         # A variable-rate stream can hold the same image across several requested times.

@@ -108,9 +108,21 @@ The [Safari CLI](mobile-safari-testing/scripts/selector_tap.py) finds an element
 
 </details>
 
+### Replay gestures and keyboard input
+
+With developer services ready, your agent can [tap, long-press, swipe, drag, pinch, type text and send individual keys](mobile-safari-testing/SKILL.md#choose-an-action). Try this on a test page with a search field.
+
+> Tap the search field and wait for focus. Take a screenshot, type "trail" and wait for the results to appear. Take another screenshot and save the steps so we can replay them after the fix.
+
+For a quick check, chain actions with `--then`. For repeatable tests, save a [JSON scenario](mobile-safari-testing/SKILL.md#run-a-scenario) and validate its syntax offline with `run URL --scenario scenario.json --check`. Use `--screenshot LABEL` at each checkpoint and `--screenshots NEW_DIR` to capture them in one device connection. During recording, the CLI extracts those images from the video.
+
+Typing supports printable US ASCII and can hide the onscreen keyboard. To test keyboard layout, tap the field and measure it before typing.
+
 ## Review a recording
 
 On iOS 27+, [`record`](mobile-safari-testing/SKILL.md#record-a-keyboard-transition) saves a silent video, a timestamped contact sheet and a JSON timeline. You can also [review an existing MOV or MP4](mobile-safari-testing/SKILL.md#review-a-recording) offline without a connected device.
+
+Open `frames.jpg` first. The automatic sheet highlights motion around inputs and can show adjacent frames on either side of a delayed jump. To sample the whole recording at regular intervals, use `review artifacts/before --start 0 --out artifacts/overview`.
 
 The [keyboard scenario](examples/keyboard.json) gives each tap a name. Use [the same file on both versions](docs/development.md#try-the-checkout-on-a-device), then review the transition by name with `review artifacts/before --step "Dismiss keyboard" --out artifacts/detail`. Add `--show-touches` for a separate video illustrating the automated gestures.
 

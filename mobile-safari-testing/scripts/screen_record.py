@@ -200,11 +200,7 @@ async def record(args, udid, ios, measure, evaluate_phase):
                 failure = recording_error(exc)
                 end = stopped_at
             await asyncio.to_thread(write_mp4, work / "video.mp4", capture, rotation, end)
-            windows = [(g["startSeconds"], g["endSeconds"]) for g in gestures]
-            if failure:
-                windows.append((sequence.attempt if sequence.index > len(gestures) else end, end))
-            summary = await asyncio.to_thread(review_video, work / "video.mp4", work, gesture_windows=windows,
-                                              steps=gestures, destination=dest,
+            summary = await asyncio.to_thread(review_video, work / "video.mp4", work, steps=gestures, destination=dest,
                                               failure=failure.details if failure else None)
             if getattr(args, "scenario_name", None):
                 summary["scenario"] = args.scenario_name
