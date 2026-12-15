@@ -69,9 +69,9 @@ class Actions(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(plan.steps[0].touch)
         with tempfile.TemporaryDirectory() as work:
             path = Path(work) / "actions.json"
-            path.write_text(json.dumps([{"pinch": "out", "factor": 1.5}, {"viewport": "zoomed"},
-                                        {"inspect": "html", "limit": 5}]))
-            self.assertEqual(plan.steps, cli("trace", "--steps", str(path)).steps)
+            path.write_text(json.dumps({"steps": [{"pinch": "out", "factor": 1.5}, {"viewport": "zoomed"},
+                                                  {"inspect": "html", "limit": 5}]}))
+            self.assertEqual(plan.steps, cli("trace", "--scenario", str(path)).steps)
 
     async def test_unconfirmed_text_does_not_continue_typing(self):
         from native_keys import send_keys
@@ -106,9 +106,9 @@ class Actions(unittest.IsolatedAsyncioTestCase):
     def test_json_duplicate_keys_cannot_silently_change_the_requested_target(self):
         with tempfile.TemporaryDirectory() as work:
             path = Path(work) / "actions.json"
-            path.write_text('[{"tap":"#save","tap":"#delete"}]')
+            path.write_text('{"steps":[{"tap":"#save","tap":"#delete"}]}')
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                cli("run", "--steps", str(path))
+                cli("run", "--scenario", str(path))
 
     async def test_native_burst_aborts_if_the_target_disappears_after_one_press(self):
         from selector_tap import send_taps, TapError
@@ -258,8 +258,8 @@ class Actions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plan.steps[1].duration, .15)
         with tempfile.TemporaryDirectory() as work:
             path = Path(work) / "actions.json"
-            path.write_text(json.dumps([{"tap": "#a"}, {"wait": .15}, {"double-tap": "#b"}]))
-            other = cli("run", "--steps", str(path))
+            path.write_text(json.dumps({"steps": [{"tap": "#a"}, {"wait": .15}, {"double-tap": "#b"}]}))
+            other = cli("run", "--scenario", str(path))
             self.assertIsNone(other.out)
             self.assertEqual(plan.steps, other.steps)
 

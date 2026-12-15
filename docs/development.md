@@ -32,20 +32,16 @@ $url = $session.url
 $fixed = $url + '?fixed'
 ```
 
-With [native gestures and recording](../README.md#set-up-native-gestures-and-recording) available, run the same two taps on both versions. Use fresh output directories for each pair of recordings.
+The [keyboard scenario](../examples/keyboard.json) measures the panel at rest, while typing and after dismissal. Validate it offline with any HTTP(S) URL. With [native gestures and recording](../README.md#set-up-native-gestures-and-recording) available, run the same two taps on both versions. Use fresh output directories for each pair of recordings.
 
 ```powershell
-$steps = @(
-    '--watch', '#panel', '--watch', '#message',
-    '--viewport', 'rest', '--then', '--tap', '#message',
-    '--then', '--wait', '1.25', '--then', '--viewport', 'typing',
-    '--then', '--tap', '#done', '--then', '--wait', '1.25',
-    '--then', '--viewport', 'end', '--seconds', '1'
-)
+$scenario = './examples/keyboard.json'
+uv run --python 3.14 --script $cli run $url --scenario $scenario --check
 uv run --python 3.14 --script $cli open $url
-uv run --python 3.14 --script $cli record $url @steps --out artifacts/before
+uv run --python 3.14 --script $cli run $url --scenario $scenario --record artifacts/before --seconds 1
 uv run --python 3.14 --script $cli open $fixed
-uv run --python 3.14 --script $cli record $fixed @steps --out artifacts/after
+uv run --python 3.14 --script $cli run $fixed --scenario $scenario --record artifacts/after --seconds 1
+uv run --python 3.14 --script $cli review artifacts/before --step 'Dismiss keyboard' --out artifacts/detail
 ```
 
 Open each `timeline.json` and look at the samples just after **Done**. Compare the field's `focused` flag, the panel's `height` and `visual.height`. The original keeps three extra lines in the text field until Safari reports the larger viewport. In `?fixed`, the CSS also checks `:focus`, so the panel shrinks as soon as the field loses focus.

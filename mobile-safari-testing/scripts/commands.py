@@ -4,7 +4,7 @@ import argparse
 import json
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -47,6 +47,7 @@ class Step:
     to: str | None = None
     value: str | None = None
     limit: int | None = None
+    name: str | None = None
 
     @property
     def condition(self):
@@ -54,26 +55,30 @@ class Step:
 
     @property
     def touch(self):
-        return not self.condition and self.kind not in ("wait", "type", "key", "inspect", "viewport")
+        return not self.condition and self.kind not in ("wait", "type", "key", "inspect", "viewport", "screenshot")
 
     @property
     def native(self):
         return self.touch or self.kind in ("type", "key")
 
 
-def tap_options(parser, kind, args):
+def tap_options(parser, kind, args, prefix=""):
     if args.count is not None and (kind != "tap" or not 1 <= args.count <= 100):
-        parser.error("--count requires tap and a value from 1 to 100")
+        parser.error(prefix + "--count requires tap and a value from 1 to 100")
     count = 2 if kind == "double-tap" else args.count or 1
     if args.interval is not None and (count == 1 or not 0 <= args.interval <= 2):
-        parser.error("--interval requires multiple taps and 0 to 2 seconds")
+        parser.error(prefix + "--interval requires multiple taps and 0 to 2 seconds")
     return count, .1 if args.interval is None else args.interval
 
 
 CONDITIONS = ("visible", "hidden", "focused", "stable")
 ACTIONS = CONDITIONS + ("type", "key", "tap", "double_tap", "long_press", "swipe", "pinch", "wait", "drag",
-                        "flick", "two_finger_tap", "inspect", "viewport")
-OPTIONS = ("selector", "duration", "factor", "axis", "count", "interval", "to", "hold", "timeout", "limit")
+                        "flick", "two_finger_tap", "inspect", "viewport", "screenshot")
+OPTIONS = ("selector", "duration", "factor", "axis", "count", "interval", "to", "hold", "timeout", "limit", "name")
+
+
+def valid_label(value):
+    return isinstance(value, str) and bool(value.strip()) and value.isprintable()
 
 
 def finish_step(parser, args, *, required):
@@ -81,6 +86,18 @@ def finish_step(parser, args, *, required):
     if not fields and not required:
         return  # Manual recording.
     prefix = f"step {len(args.steps) + 1}: "
+    label = fields.pop("name", None)
+    if label is not None and not valid_label(label):
+        parser.error(prefix + "supply a nonempty, single-line name")
+    step = parse_step(parser, args, fields, prefix)
+    if step.kind == "screenshot" and label is None:
+        label = step.value
+    if label and any(s.name == label for s in args.steps):
+        parser.error(prefix + f"duplicate step name {label!r}")
+    args.steps += (replace(step, name=label),)
+
+
+def parse_step(parser, args, fields, prefix):
     kinds = fields.keys() & ACTIONS
     if len(kinds) != 1:
         parser.error(prefix + "choose one action per step, separated by --then")
@@ -90,7 +107,7 @@ def finish_step(parser, args, *, required):
                "swipe": {"selector", "duration"}, "pinch": {"selector", "duration", "factor", "axis"},
                "drag": {"to", "hold", "duration"}, "wait": set(),
                "flick": {"selector", "duration"}, "two-finger-tap": {"axis"},
-               "type": {"selector"}, "key": set(), "inspect": {"limit"}, "viewport": set()}
+               "type": {"selector"}, "key": set(), "inspect": {"limit"}, "viewport": set(), "screenshot": set()}
     extra = fields.keys() - {name} - ({"timeout"} if kind in CONDITIONS else allowed[kind])
     if extra:
         parser.error(prefix + f"unexpected options for {kind}: {sorted(extra)}")
@@ -98,32 +115,27 @@ def finish_step(parser, args, *, required):
         limit = 50 if args.limit is None else args.limit
         if not args.inspect.strip() or not 1 <= limit <= 500:
             parser.error(prefix + "supply a CSS scope and a limit between 1 and 500")
-        args.steps += (Step(kind, args.inspect, None, 0, None, None, limit=limit),)
-        return
-    if kind == "viewport":
-        if not args.viewport.strip():
-            parser.error(prefix + "supply a label for the viewport measurement")
-        args.steps += (Step(kind, None, None, 0, None, None, value=args.viewport),)
-        return
+        return Step(kind, args.inspect, None, 0, None, None, limit=limit)
+    if kind in ("viewport", "screenshot"):
+        if not valid_label(fields[name]):
+            parser.error(prefix + f"supply a label for {kind}")
+        return Step(kind, None, None, 0, None, None, value=fields[name])
     if kind in ("type", "key"):
         value = fields[name]
         if kind == "type":
             if not (args.selector or "").strip():
-                parser.error("--type requires --selector CSS")
+                parser.error(prefix + "--type requires --selector CSS")
             if not value or any(c not in hid.ASCII_TO_HID or not c.isprintable() for c in value):
-                parser.error("type requires printable US ASCII text")
-        args.steps += (Step(kind, args.selector, None, 0, None, None, value=value),)
-        return
+                parser.error(prefix + "type requires printable US ASCII text")
+        return Step(kind, args.selector, None, 0, None, None, value=value)
     if kind in CONDITIONS:
         timeout = 3 if args.timeout is None else args.timeout
         if not fields[name].strip() or not 0 <= timeout <= 60 or (kind == "stable" and timeout < .15):
             parser.error(prefix + "supply CSS and a timeout of 0-60 seconds (stable needs at least 0.15)")
-        args.steps += (Step(kind, fields[name], None, timeout, None, None),)
-        return
+        return Step(kind, fields[name], None, timeout, None, None)
     if kind == "wait":
-        args.steps += (Step(kind, None, None, args.wait, None, None),)
-        return
-    count, interval = tap_options(parser, kind, args)
+        return Step(kind, None, None, args.wait, None, None)
+    count, interval = tap_options(parser, kind, args, prefix)
     selector = args.selector if kind in ("swipe", "pinch", "flick") else fields[name]
     if (selector is None and kind != "pinch") or (selector is not None and not selector.strip()):
         parser.error(prefix + "supply a nonempty CSS selector")
@@ -135,41 +147,52 @@ def finish_step(parser, args, *, required):
             parser.error(prefix + "drag requires a distinct --to CSS target")
         hold = .5 if args.hold is None else args.hold
         if not 0 <= hold <= 12:
-            parser.error("--hold must be between 0 and 12 seconds")
+            parser.error(prefix + "--hold must be between 0 and 12 seconds")
     direction = args.swipe or args.flick or args.pinch
     duration = args.duration or (.1 if kind == "flick" else .3)
     if kind == "two-finger-tap":
         direction, duration, axis = "in", .05, args.axis or "auto"
-    args.steps += (Step(kind, selector, direction, duration, factor, axis,
-                        hold, count, interval, args.to),)
+    return Step(kind, selector, direction, duration, factor, axis, hold, count, interval, args.to)
 
 
 class StepOption(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
         if getattr(namespace, self.dest, None) is not None:
+            if self.dest == "scenario":
+                parser.error("supply --scenario only once")
             parser.error(f"repeated {option_string} in one step, separate actions with --then")
         setattr(namespace, self.dest, values)
 
 
 def add_steps(cmd):
     actions = cmd.add_argument_group("one action per step (use --then between steps)")
-    for name in ("tap", "double-tap", "long-press", "two-finger-tap", "drag"):
-        actions.add_argument("--" + name, action=StepOption, metavar="CSS")
+    for name, help_text in {
+        "tap": "tap one visible target, optionally with --count and --interval",
+        "double-tap": "tap twice, optionally with --interval",
+        "long-press": "hold one finger for --duration seconds (default 0.8)",
+        "two-finger-tap": "tap with two fingers along --axis",
+        "drag": "hold this target, then drag to the required --to CSS",
+    }.items():
+        actions.add_argument("--" + name, action=StepOption, metavar="CSS", help=help_text)
     for name in ("swipe", "flick"):
-        actions.add_argument("--" + name, action=StepOption, choices=SWIPE_PATHS)
+        actions.add_argument("--" + name, action=StepOption, choices=SWIPE_PATHS,
+                             help=f"move a finger on --selector CSS (required, default {0.1 if name == 'flick' else 0.3}s)")
     actions.add_argument("--pinch", action=StepOption, choices=("in", "out"), help="pinch the viewport or --selector CSS")
     actions.add_argument("--inspect", action=StepOption, metavar="CSS", help="inspect controls within a unique scope")
     actions.add_argument("--viewport", action=StepOption, metavar="LABEL", help="measure viewport and --watch targets here")
-    actions.add_argument("--type", action=StepOption, metavar="TEXT", help="type into --selector CSS")
-    actions.add_argument("--key", action=StepOption, choices=KEYS)
-    actions.add_argument("--wait", action=StepOption, type=duration_seconds, metavar="SECONDS")
-    for condition in CONDITIONS:
-        actions.add_argument("--" + condition, action=StepOption, metavar="CSS")
+    actions.add_argument("--screenshot", action=StepOption, metavar="LABEL", help="save a full-screen PNG and preview in the recording or --screenshots directory")
+    actions.add_argument("--type", action=StepOption, metavar="TEXT", help="type printable US ASCII into --selector CSS")
+    actions.add_argument("--key", action=StepOption, choices=KEYS, help="send a key to the active element")
+    actions.add_argument("--wait", action=StepOption, type=duration_seconds, metavar="SECONDS", help="pause for up to 12 seconds")
+    for condition, meaning in zip(CONDITIONS, ("visible in the viewport", "missing or outside the visible area",
+                                              "focused", "visible and stationary for 150 ms")):
+        actions.add_argument("--" + condition, action=StepOption, metavar="CSS", help="wait until " + meaning)
 
     options = cmd.add_argument_group("options for the current step")
+    options.add_argument("--name", action=StepOption, help="unique step name for errors, frame sheets and review --step")
     options.add_argument("--limit", action=StepOption, type=int, help="result limit for --inspect (1-500, default 50)")
     options.add_argument("--selector", action=StepOption, metavar="CSS", help="target for swipe, flick, pinch or type")
-    options.add_argument("--timeout", action=StepOption, type=float, help="condition timeout (default 3s, 0 asserts now)")
+    options.add_argument("--timeout", action=StepOption, type=float, help="condition timeout (default 3s, 0 asserts now, --stable needs at least 0.15s)")
     options.add_argument("--to", action=StepOption, metavar="CSS", help="drag destination")
     options.add_argument("--hold", action=StepOption, type=float, help="seconds held before dragging (default 0.5)")
     options.add_argument("--count", action=StepOption, type=int, help="tap count (1-100)")
@@ -191,21 +214,34 @@ def unique_keys(pairs):
     result = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError(f"duplicate step option {key}")
+            raise ValueError(f"duplicate JSON key {key!r}")
         result[key] = value
     return result
 
 
-def read_steps(parser, args):
+def read_scenario(parser, args):
     if args.steps or any(getattr(args, k) is not None for k in ACTIONS + OPTIONS):
-        parser.error("choose either --steps or inline actions")
+        parser.error("choose either a scenario file or inline actions")
     try:
-        rows = json.loads(args.steps_file.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_keys)
+        scenario = json.loads(args.scenario.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_keys)
     except (OSError, ValueError) as exc:
-        parser.error(f"cannot read --steps: {exc}")
+        parser.error(f"cannot read {args.scenario}: {exc}")
+    if not isinstance(scenario, dict):
+        parser.error('expected a JSON scenario object, e.g. {"steps": [{"tap": "#open"}]}')
+    extra = scenario.keys() - {"name", "watch", "steps"}
+    if extra:
+        parser.error(f"unknown scenario fields: {sorted(extra)} (expected name, watch, steps)")
+    if "name" in scenario and not valid_label(scenario["name"]):
+        parser.error("scenario name must be a nonempty single-line string")
+    args.scenario_name = scenario.get("name")
+    watch = scenario.get("watch", [])
+    if not isinstance(watch, list) or not all(isinstance(s, str) and s.strip() for s in watch):
+        parser.error("scenario watch must be an array of nonempty CSS selectors")
+    args.watch = list(dict.fromkeys([*watch, *args.watch]))
+    rows = scenario.get("steps")
     if not isinstance(rows, list) or not rows:
-        parser.error("--steps requires a nonempty JSON array")
-    step_parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+        parser.error("scenario steps must be a nonempty array")
+    step_parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
     add_steps(step_parser)
     for i, row in enumerate(rows, 1):
         if not isinstance(row, dict):
@@ -223,26 +259,75 @@ def read_steps(parser, args):
             fields[field] = value
         # Apply the same argparse choices, units and bounds as inline actions.
         flags = ["--" + k.replace("_", "-") + "=" + str(v) for k, v in fields.items()]
-        parsed = step_parser.parse_args(flags)
+        try:
+            parsed = step_parser.parse_args(flags)
+        except argparse.ArgumentError as exc:
+            parser.error(f"step {i}: {exc}")
         parsed.steps = args.steps
         finish_step(parser, parsed, required=True)
         args.steps = parsed.steps
 
 
+def scenario_help(action):
+    record = "--out" if action == "record" else "--record"
+    intro = {"run": "Execute a scenario, optionally with --events or --record.",
+             "trace": "Run with event tracing enabled. Check trace.events for focus, scroll and errors.",
+             "record": "Record a scenario or omit steps and act when the recorder reports ready."}
+    return f"""{intro[action]}
+Use the exact URL visible in Safari. Start with iphone.py open URL or inspect URL.
+Use one action per step. Times are seconds. For example:
+
+  iphone.py {action} URL --tap '#open' --then --visible '#dialog' {record} artifacts/open
+  iphone.py {action} URL --scenario demo.json {record} artifacts/demo --show-touches
+
+demo.json (name and watch are optional):
+  {{
+    "name": "Open dialog",
+    "watch": ["#dialog"],
+    "steps": [
+      {{"tap": "#open", "name": "Open"}},
+      {{"stable": "#dialog", "timeout": 2}},
+      {{"viewport": "ready"}},
+      {{"screenshot": "Dialog visible"}}
+    ]
+  }}
+
+Use flag names without -- and JSON numbers for times and counts.
+Examples: {{"type": "Alex", "selector": "#name"}}, {{"wait": 0.5}}.
+Use unique names. A screenshot label doubles as its step name by default.
+During recording screenshots come from the video. For device PNGs without video:
+  iphone.py run URL --scenario demo.json --screenshots artifacts/images
+Check the file offline with iphone.py run URL --scenario demo.json --check.
+Native input and full-screen capture require Developer Mode and a mounted image.
+Recording (iOS 27+) includes the whole display. Open frames.jpg first, then
+timeline.json for measurements and video.mp4 for playback. For a closer look:
+  iphone.py review artifacts/demo --step Open --out artifacts/detail
+
+Results are JSON. On a failed step, check step, name and dispatched on stderr
+before retrying. Repeats reload the page but preserve stored data."""
+
+
 def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         "Use inspect URL on a visible tab or open URL to bring up the page. Use run URL --tap CSS --then --visible CSS for a flow. "
-        "Add --events for diagnosis or --record NEW_DIR for video."))
+        "See run --help for a complete JSON example and offline validation with --check."))
     parser.add_argument("--udid", default=os.environ.get("PYMOBILEDEVICE3_UDID"),
                         help="USB device when several are connected")
     commands = parser.add_subparsers(dest="action", required=True)
     doctor = commands.add_parser("doctor", help="check USB, Web Inspector, Developer Mode and optionally a visible URL")
     doctor.add_argument("url", nargs="?", type=parse_url, help="check the foreground tab without opening a page")
-    review = commands.add_parser("review", help="make timestamped frames from a local MOV or MP4")
-    review.add_argument("video", type=Path)
-    review.add_argument("--out", type=Path, required=True, metavar="NEW_DIR")
-    review.add_argument("--start", type=float, default=0, metavar="SECONDS")
-    review.add_argument("--seconds", type=float, help="length of the window shown on the sheet")
+    review = commands.add_parser("review", help="inspect a recording directory or local MOV/MP4 offline",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="Create frames.jpg and timeline.json offline. Keep the original video unchanged.",
+        epilog="  iphone.py review artifacts/demo --step 'Dismiss keyboard' --out artifacts/detail\n"
+               "  iphone.py review clip.mov --start 1.2 --seconds 0.6 --out artifacts/detail")
+    review.add_argument("video", type=Path, help="recording directory or MOV/MP4 file")
+    review.add_argument("--out", type=Path, required=True, metavar="NEW_DIR", help="new directory for the review")
+    window = review.add_mutually_exclusive_group()
+    window.add_argument("--start", type=float, default=0, metavar="SECONDS", help="start of review window (default 0)")
+    window.add_argument("--step", help="exact step name in a recording directory, includes 0.1s before and 1.5s after")
+    review.add_argument("--seconds", type=float, help="override length of the window shown on the sheet")
+    review.add_argument("--show-touches", action="store_true", help="render touches.mp4 for the entire recording directory")
     for action, description in {
         "open": "open or reuse a foreground Safari tab",
         "reload": "reload the visible test tab and wait for its new document",
@@ -265,9 +350,16 @@ def arguments(argv=None):
         "swipe": "swipe one finger across the foreground test tab",
         "pinch": "move two fingers together or apart on the page or a CSS target",
     }.items():
-        cmd = commands.add_parser(action, help=description, allow_abbrev=False)
         sequence = action in ("trace", "run", "record")
-        cmd.add_argument("url", type=parse_url)
+        usage = None
+        if sequence:
+            steps = "--scenario FILE | ACTION [--then ACTION ...]"
+            flow = f"--out NEW_DIR [{steps}]" if action == "record" else f"({steps})"
+            usage = f"%(prog)s URL {flow} [options]"
+        cmd = commands.add_parser(action, help=description, allow_abbrev=False,
+            usage=usage, formatter_class=argparse.RawDescriptionHelpFormatter,
+            description=scenario_help(action) if sequence else description)
+        cmd.add_argument("url", type=parse_url, help="http(s) URL reachable from the device")
         if action == "type":
             cmd.add_argument("--selector", required=True, metavar="CSS")
             cmd.add_argument("--text", required=True, dest="type")
@@ -282,18 +374,23 @@ def arguments(argv=None):
                 cmd.add_argument("--" + condition, metavar="CSS")
             cmd.add_argument("--timeout", type=float, help="condition timeout in seconds (default 3, 0 asserts now)")
         if action in ("viewport", "keyboard", "trace", "run", "record", "swipe", "pinch"):
-            cmd.add_argument("--watch", action="append", default=[], metavar="CSS")
+            cmd.add_argument("--watch", action="append", default=[], metavar="CSS", help="measure this element throughout (repeatable, adds to scenario watch)")
         if sequence:
             cmd.add_argument("--out" if action == "record" else "--record", dest="out", type=Path,
-                             required=action == "record", metavar="NEW_DIR")
+                             required=action == "record", metavar="NEW_DIR", help="save a silent video, frame sheet and timeline in a new directory")
+            if action != "record":
+                cmd.add_argument("--screenshots", type=Path, metavar="NEW_DIR", help="save screenshot steps here when running without video")
+            cmd.add_argument("--show-touches", action="store_true", help="also save touches.mp4 with estimated native touch positions")
+            cmd.add_argument("--check", action="store_true", help="validate syntax offline without device access or file output")
             cmd.add_argument("--events", action="store_true", default=action == "trace",
                              help="trace touch, focus, scroll, viewport, DOM and errors")
             cmd.add_argument("--fast", action="store_true", help="pre-calibrate all targets before the first input")
             cmd.add_argument("--repeat", type=int, default=1, help="run 1-100 times, reloading between runs")
             cmd.add_argument("--keep-state", action="store_true", help="skip reload between runs")
             cmd.add_argument("--stop-on-failure", action="store_true", help="end repetitions on first failed step")
-            cmd.add_argument("--steps", dest="steps_file", type=Path, help="JSON array of steps instead of inline flags")
-            cmd.set_defaults(steps=())
+            cmd.add_argument("--scenario", type=Path, action=StepOption, metavar="FILE",
+                             help="load a JSON object with steps and optional name and watch")
+            cmd.set_defaults(steps=(), scenario_name=None, screenshots=None)
             add_steps(cmd)
             cmd.add_argument("--then", action=NextStep, nargs=0, help="start the next step")
             cmd.add_argument("--seconds", type=float, help="video or trace tail, or manual clip length (0.25 to 12 seconds)")
@@ -369,10 +466,17 @@ def arguments(argv=None):
             args.seconds = 3 if args.out else .4
         if not 1 <= args.repeat <= 100:
             parser.error("--repeat must be between 1 and 100")
-        if args.steps_file:
-            read_steps(parser, args)
+        if args.scenario:
+            read_scenario(parser, args)
         else:
             finish_step(parser, args, required=args.action != "record" or bool(args.steps))
+        shots = any(step.kind == "screenshot" for step in args.steps)
+        if args.screenshots and (args.out or not shots):
+            parser.error("--screenshots requires screenshot steps without video. Recordings include them automatically.")
+        if shots and not (args.out or args.screenshots or args.check):
+            parser.error("screenshot steps need --screenshots NEW_DIR or --record NEW_DIR")
+        if args.show_touches and not (args.out and any(step.touch for step in args.steps)):
+            parser.error("--show-touches requires a recording with at least one automated touch gesture")
     if args.action == "pinch":
         args.factor = 2 if args.factor is None else args.factor
         args.axis = args.axis or "auto"

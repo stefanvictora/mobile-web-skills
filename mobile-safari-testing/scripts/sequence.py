@@ -49,11 +49,12 @@ async def wait_for_target(step, url, evaluate):
 
 
 class Sequence:
-    def __init__(self, args, measure, evaluate, clock):
+    def __init__(self, args, measure, evaluate, clock, screenshot=None):
         self.args = args
         self.measure = measure
         self.evaluate = evaluate
         self.clock = clock
+        self.screenshot = screenshot
         self.results = []
         self.index = 0
         self.attempt = self.start = self.end = None
@@ -83,8 +84,12 @@ class Sequence:
 
     def failure(self, error):
         error.details.update(completedSteps=len(self.results))
+        if getattr(self.args, "scenario_name", None):
+            error.details["scenario"] = self.args.scenario_name
         if self.index:
             step = self.args.steps[self.index - 1]
+            if step.name:
+                error.details["name"] = step.name
             error.details.update(step=self.index, type=step.kind, selector=step.selector, direction=step.direction,
                                  attemptSeconds=self.attempt, startSeconds=self.start, endSeconds=self.end)
         return error
@@ -132,6 +137,8 @@ class Sequence:
             except (Exception, asyncio.CancelledError) as exc:
                 sent = False if not step.native or self.start is None else (True if self.end is not None else None)
                 raise self.failure(TapError("step_failed", str(exc) or "Interrupted", dispatched=sent)) from exc
+            if step.name:
+                result["name"] = step.name
             self.results.append({**result, "type": step.kind, "startSeconds": self.start, "endSeconds": self.end})
 
     async def perform(self, step, services):
@@ -140,13 +147,17 @@ class Sequence:
             report = await inspect_controls(self.evaluate, self.args.url, step.selector, step.limit)
             self.finish()
             return {"selector": step.selector, **report, "dispatched": False}
-        if step.kind == "viewport":
+        if step.kind in ("viewport", "screenshot"):
             self.begin()
             metrics = await self.measure()
             if not metrics["visible"]:
                 raise TapError("tab_changed", "Bring the exact test URL to the foreground.")
+            result = {"label": step.value, "viewport": metrics, "dispatched": False}
+            if step.kind == "screenshot" and not self.args.out:
+                path = self.args.screenshots / f"step-{self.index:03}.png"
+                result["screenshot"] = await self.screenshot(path, metrics)
             self.finish()
-            return {"label": step.value, "viewport": metrics, "dispatched": False}
+            return result
         if step.kind in ("type", "key"):
             token = "__iphone_keys_" + uuid.uuid4().hex
 
@@ -200,10 +211,10 @@ class Sequence:
                 await asyncio.sleep(.15)
 
 
-async def run_steps(args, udid, measure, evaluate):
+async def run_steps(args, udid, measure, evaluate, screenshot=None):
     clock = asyncio.get_running_loop().time
     origin = clock()
-    sequence = Sequence(args, measure, evaluate, lambda: clock() - origin)
+    sequence = Sequence(args, measure, evaluate, lambda: clock() - origin, screenshot)
     async with AsyncExitStack() as stack:
         rsd = None
         if any(s.native for s in args.steps):
@@ -217,6 +228,8 @@ async def run_steps(args, udid, measure, evaluate):
             exc.details.update(steps=sequence.results, **sequence.trace)
             raise
     result = {**sequence.trace, "steps": sequence.results, "completedSteps": len(sequence.results)}
+    if getattr(args, "scenario_name", None):
+        result["scenario"] = args.scenario_name
     try:
         result["after"] = await measure()
     except Exception as exc:
@@ -224,23 +237,28 @@ async def run_steps(args, udid, measure, evaluate):
     return result
 
 
-async def run_plan(args, udid, ios, measure, evaluate, reset):
+async def run_plan(args, udid, ios, measure, evaluate, reset, screenshot=None):
     async def once(plan):
         if plan.out:
             from screen_record import record
             return await record(plan, udid, ios, measure, evaluate)
-        return await run_steps(plan, udid, measure, evaluate)
+        if plan.screenshots:
+            plan.screenshots.mkdir(parents=True, exist_ok=False)
+        return await run_steps(plan, udid, measure, evaluate, screenshot)
 
     if args.repeat == 1:
         return await once(args)
-    if args.out:
-        args.out.mkdir(parents=True, exist_ok=False)
+    root = args.out or args.screenshots
+    if root:
+        root.mkdir(parents=True, exist_ok=False)
     runs = []
     failed = 0
     for number in range(1, args.repeat + 1):
         plan = copy.copy(args)
         if args.out:
             plan.out = args.out / f"run-{number:03}"
+        elif args.screenshots:
+            plan.screenshots = args.screenshots / f"run-{number:03}"
         try:
             if number > 1 and not args.keep_state:
                 await reset()

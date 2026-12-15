@@ -43,9 +43,9 @@ async def main():
             assert {"input", "pointerdown", "click"} <= {e["type"] for e in report["trace"]["events"]}
         print("native form and recording passed", flush=True)
         await inspect(FORM, URL)
-        steps = work / "scenario.json"
-        steps.write_text(json.dumps([{"type": "x", "selector": "#field"}, {"focused": "#field"}]))
-        repeated = await cli("run", URL, "--steps", str(steps), "--repeat", "2", "--keep-state")
+        scenario = work / "scenario.json"
+        scenario.write_text(json.dumps({"steps": [{"type": "x", "selector": "#field"}, {"focused": "#field"}]}))
+        repeated = await cli("run", URL, "--scenario", str(scenario), "--repeat", "2", "--keep-state")
         assert (repeated["passed"], repeated["failed"]) == (2, 0), repeated
         assert await inspect("() => document.querySelector('#field').value", URL) == "xx"
         print("JSON replay with native input passed", flush=True)

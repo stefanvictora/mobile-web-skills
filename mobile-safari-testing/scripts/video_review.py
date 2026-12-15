@@ -10,6 +10,8 @@ from pathlib import Path
 import av
 from PIL import Image, ImageChops, ImageDraw, ImageOps
 
+from screenshot_preview import write_screenshot_preview
+
 
 @contextmanager
 def output_bundle(destination):
@@ -71,7 +73,19 @@ def transition_frames(times, changes, at, ended_at=None, *, limit=12, next_start
     return sorted(selected)
 
 
-def review_video(source, directory, *, start=0, seconds=None, tap_time=None, gesture_window=None, gesture_windows=None):
+def save_checkpoint(frame, index, seconds, number, directory, destination):
+    png = directory / f"step-{number:03}.png"
+    jpeg = png.with_suffix(".preview.jpg")
+    image = frame.to_image().rotate(frame.rotation, expand=True)
+    image.save(png)
+    preview = write_screenshot_preview(png, jpeg)
+    return {"kind": "video-frame", "index": index, "seconds": seconds,
+            "width": image.width, "height": image.height, "bytes": png.stat().st_size,
+            "path": str(destination / png.name), "preview": {"path": str(destination / jpeg.name), **preview}}
+
+
+def review_video(source, directory, *, start=0, seconds=None, tap_time=None, gesture_window=None, gesture_windows=None,
+                 steps=(), destination=None, label=None, failure=None):
     windows = list(gesture_windows or [])
     if not windows and gesture_window:
         windows = [gesture_window]
@@ -90,29 +104,52 @@ def review_video(source, directory, *, start=0, seconds=None, tap_time=None, ges
         points = [start + (end - start) * i / 11 for i in range(12)]
         # A variable-rate stream can hold the same image across several requested times.
         selected = sorted({max(0, bisect.bisect_right(times, point) - 1) for point in points})
+    checkpoints = {}
+    if destination:
+        for number, step in enumerate(steps, 1):
+            if step["type"] == "screenshot":
+                index = max(0, bisect.bisect_right(times, step["startSeconds"]) - 1)
+                checkpoints.setdefault(index, []).append((number, step))
+    last = max(selected[-1], max(checkpoints, default=0))
     thumbs = []
     with av.open(str(source)) as video:
         for i, frame in enumerate(video.decode(video=0)):
+            for number, step in checkpoints.get(i, []):
+                step["screenshot"] = save_checkpoint(frame, i, times[i], number, directory, destination)
             if i in selected:
                 # Downsample before RGB conversion to keep full-resolution recordings affordable.
                 ratio = min(320 / frame.width, 390 / frame.height, 1.0)
                 small = frame.reformat(width=max(1, round(frame.width * ratio)),
                                        height=max(1, round(frame.height * ratio)), format="rgb24")
                 thumbs.append(small.to_image().rotate(frame.rotation, expand=True))
-            if i == selected[-1]:
+            if i == last:
                 break
     columns = min(4, len(thumbs))
     cell_w, cell_h = thumbs[0].size
-    sheet = Image.new("RGB", (columns * cell_w, math.ceil(len(thumbs) / columns) * (cell_h + 24)), "#181818")
+    names = named_windows(steps, failure)
+    named = [(max(0, bisect.bisect_right(times, at - .1) - 1), name) for name, (at, _) in names.items()]
+    row_h = cell_h + (42 if named or label else 24)
+    sheet = Image.new("RGB", (columns * cell_w, math.ceil(len(thumbs) / columns) * row_h), "#181818")
     draw = ImageDraw.Draw(sheet)
+    frames = []
     for n, (index, thumb) in enumerate(zip(selected, thumbs)):
-        x, y = (n % columns) * cell_w, (n // columns) * (cell_h + 24)
+        x, y = (n % columns) * cell_w, (n // columns) * row_h
         sheet.paste(ImageOps.contain(thumb, (cell_w, cell_h)), (x, y))
         draw.text((x + 5, y + cell_h + 4), f"{times[index]:.3f} s   frame {index}", fill="white")
+        entry = {"index": index, "seconds": round(times[index], 4)}
+        name = label or next((name for at, name in reversed(named) if at <= index), None)
+        if name:
+            entry["name"] = name
+            caption = name[:cell_w]
+            while caption and draw.textlength(caption + "...") > cell_w - 10:
+                caption = caption[:-1]
+            draw.text((x + 5, y + cell_h + 21), caption + ("..." if caption != name else ""), fill="#88d9ff")
+        frames.append(entry)
     sheet.save(directory / "frames.jpg", quality=92)
-    return {"durationSeconds": round(duration, 4), "frames": len(times),
+    return {**({"namedSteps": list(names)} if names else {}),
+            "durationSeconds": round(duration, 4), "frames": len(times),
             "maxFrameGapMs": round(max((b-a for a, b in zip(times, times[1:])), default=0) * 1000, 1),
-            "sheetFrames": [{"index": i, "seconds": round(times[i], 4)} for i in selected]}
+            "sheetFrames": frames}
 
 
 def publish_report(directory, destination, report):
@@ -121,8 +158,36 @@ def publish_report(directory, destination, report):
             "timeline": str(destination / "timeline.json"), **report["summary"]}
 
 
-def review_file(source, destination, start, seconds):
+def named_windows(steps, failure):
+    windows = {s["name"]: (s["startSeconds"], s["endSeconds"]) for s in steps if s.get("name")}
+    if failure and failure.get("name") and failure.get("attemptSeconds") is not None:
+        windows.setdefault(failure["name"], (failure["attemptSeconds"], failure["seconds"]))
+    return windows
+
+
+def review_file(source, destination, start, seconds, *, step=None, show_touches=False):
     source, destination = source.resolve(), destination.resolve()
+    timeline = {}
+    if source.is_dir():
+        if step is not None or show_touches or (source / "timeline.json").is_file():
+            timeline = json.loads((source / "timeline.json").read_text(encoding="utf-8"))
+        source = source / "video.mp4"
+    elif step is not None or show_touches:
+        raise ValueError("For --step or --show-touches pass the recording directory containing timeline.json and video.mp4.")
+    steps = timeline.get("gestures", [])
+    failure = timeline.get("failure")
+    if step is not None:
+        windows = named_windows(steps, failure)
+        if step not in windows:
+            raise ValueError(f"Unknown step {step!r}. Named steps: {list(windows) or 'none'}")
+        at, end = windows[step]
+        start = max(0, at - .1)
+        if seconds is None:
+            seconds = end + 1.5 - start
     with output_bundle(destination) as work:
-        summary = review_video(source, work, start=start, seconds=seconds)
+        summary = review_video(source, work, start=start, seconds=seconds, label=step, steps=steps, failure=failure)
+        if show_touches:
+            from touch_video import render_touches
+            render_touches(source, work / "touches.mp4", steps)
+            summary["touches"] = str(destination / "touches.mp4")
         return publish_report(work, destination, {"video": str(source), "summary": summary})

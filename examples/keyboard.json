@@ -1,0 +1,13 @@
+{
+  "name": "Keyboard dismissal",
+  "watch": ["#panel", "#message"],
+  "steps": [
+    {"viewport": "rest"},
+    {"tap": "#message", "name": "Open keyboard"},
+    {"wait": 1.25},
+    {"viewport": "typing"},
+    {"tap": "#done", "name": "Dismiss keyboard"},
+    {"wait": 1.25},
+    {"viewport": "end"}
+  ]
+}

@@ -18,7 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mobile-safari-test
 from iphone import arguments
 from screen_record import CLOCK, VideoCapture, record, write_mp4
 from selector_tap import TapError
-from video_review import inspect_clip, review_file, transition_frames
+from video_review import inspect_clip, review_file, review_video, transition_frames
+from touch_video import contacts
 
 
 def video_packets():
@@ -46,6 +47,77 @@ def video_packets():
 
 
 class VideoTests(unittest.TestCase):
+    def test_partial_recording_keeps_checkpoint_and_failed_step_for_offline_review(self):
+        packets = list(video_packets())
+
+        async def stream(capture, transport):
+            first = asyncio.get_running_loop().time() - .4
+            for packet in packets:
+                capture.receive(packet, first)
+            await asyncio.Event().wait()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "clip"
+            args = arguments(["record", "https://example.test/", "--out", str(dest),
+                              "--screenshot", "Before", "--then", "--visible", "#missing",
+                              "--timeout", "0", "--name", "Find panel"])
+            with patch.multiple("screen_record", UserspaceRsdTunnel=MagicMock(), DeviceInfoService=MagicMock(),
+                                DisplayService=MagicMock(return_value=AsyncMock()), select_display=lambda _: {"displayId": 1},
+                                display_rotation=lambda _: 0, open_media_receiver=lambda *_: (MagicMock(), "address")), \
+                 patch.object(VideoCapture, "read_stream", stream):
+                measure = AsyncMock(return_value={"visible": True, "visual": {}, "elements": []})
+                with self.assertRaises(TapError) as error:
+                    asyncio.run(record(args, "usb", "27", measure, AsyncMock(return_value={"visible": False})))
+            self.assertEqual(error.exception.details["name"], "Find panel")
+            timeline = json.loads((dest / "timeline.json").read_text())
+            self.assertEqual(timeline["summary"]["namedSteps"], ["Before", "Find panel"])
+            self.assertTrue(Path(timeline["summary"]["screenshots"][0]["path"]).exists())
+            result = review_file(dest, dest.parent / "review", 0, None, step="Find panel")
+            self.assertEqual(result["sheetFrames"][-1]["name"], "Find panel")
+
+    def test_review_named_step_checkpoint_and_touch_overlay_preserve_original(self):
+        capture = VideoCapture()
+        for packet in video_packets():
+            capture.receive(packet, 10.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = root / "video.mp4"
+            write_mp4(source, capture, 90, .6)
+            original = source.read_bytes()
+            steps = [
+                {"type": "tap", "name": "Dismiss", "startSeconds": .2, "endSeconds": .24,
+                 "panelPaths": [[.5, .5, .5, .5]]},
+                {"type": "screenshot", "name": "After", "startSeconds": .45, "endSeconds": .46},
+            ]
+            summary = review_video(source, root, steps=steps, destination=root)
+            self.assertIn("After", [f.get("name") for f in summary["sheetFrames"]])
+            shot = steps[1]["screenshot"]
+            self.assertEqual((shot["index"], shot["width"], shot["height"]), (3, 160, 96))
+            self.assertTrue(Path(shot["preview"]["path"]).exists())
+            (root / "timeline.json").write_text(json.dumps({"gestures": steps, "video": "unused.mp4"}))
+            report = review_file(root, root / "detail", 0, None, step="Dismiss", show_touches=True)
+            self.assertEqual(source.read_bytes(), original)
+            self.assertTrue(all(f["name"] == "Dismiss" for f in report["sheetFrames"]))
+            with av.open(report["touches"]) as movie:
+                frames = list(movie.decode(video=0))
+                self.assertEqual(len(frames), 18)
+                self.assertEqual(frames[0].rotation, -90)
+                red, _, blue = frames[7].to_image().getpixel((48, 80))
+                self.assertGreater(blue - red, 45)
+            with self.assertRaisesRegex(ValueError, "Dismiss"):
+                review_file(root, root / "bad", 0, None, step="missing")
+            self.assertFalse((root / "bad").exists())
+
+    def test_touch_intervals_include_repeated_taps_and_drag_hold(self):
+        steps = [{"type": "double-tap", "input": "native-panel-tap", "point": [.2, .4],
+                  "startSeconds": 1, "endSeconds": 1.3, "tapStartSeconds": [0, .2]},
+                 {"type": "drag", "hold": .5, "startSeconds": 2, "endSeconds": 3,
+                  "panelPaths": [[0, 0, 1, 1]]}]
+        first, second, drag = contacts(steps)
+        self.assertEqual(first[-1], [[.2, .4, .2, .4]])
+        self.assertEqual(second[0], 1.2)
+        self.assertEqual(drag[1], 2.5)
+
     def test_interrupted_stream_publishes_only_a_decodable_prefix(self):
         packets = list(video_packets())
         for has_frames in (False, True):

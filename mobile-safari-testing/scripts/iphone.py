@@ -6,7 +6,6 @@
 
 import asyncio
 import base64
-import io
 import json
 import os
 import shutil
@@ -16,7 +15,8 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from PIL import Image, ImageCms, ImageOps
+from PIL import Image
+from screenshot_preview import write_screenshot_preview
 from pymobiledevice3.lockdown import create_using_usbmux
 from pymobiledevice3.services.web_protocol.cdp_target import CdpTarget
 from pymobiledevice3.services.web_protocol.session_protocol import SessionProtocol
@@ -181,23 +181,6 @@ async def native(udid, *args):
         raise RuntimeError("Device service failed. Check Developer Mode and the mounted developer image. " + detail[-1200:])
 
 
-def write_screenshot_preview(png, jpeg):
-    with Image.open(png) as image:
-        rgba = ImageOps.exif_transpose(image).convert("RGBA")
-        rgba.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
-        rgb = Image.new("RGB", rgba.size, "white")
-        rgb.paste(rgba, mask=rgba.getchannel("A"))
-        if profile := image.info.get("icc_profile"):
-            try:
-                source = ImageCms.ImageCmsProfile(io.BytesIO(profile))
-                pixels = rgb.convert("L") if source.profile.xcolor_space.strip() == "GRAY" else rgb
-                rgb = ImageCms.profileToProfile(pixels, source, ImageCms.createProfile("sRGB"), outputMode="RGB")
-            except (OSError, ImageCms.PyCMSError):
-                pass  # An unreadable color profile can still accompany a valid screenshot.
-        rgb.save(jpeg, "JPEG", quality=82, optimize=True)
-        return {"width": rgb.width, "height": rgb.height, "bytes": jpeg.stat().st_size}
-
-
 def publish_screenshot(png, jpeg, out, preview_out):
     # Serialize writers for the brief two-file publish. Both OS locks release on process exit.
     if os.name == "nt":
@@ -278,9 +261,12 @@ async def device_report(inspector, ios, developer, url):
 
 
 async def run(args):
+    if getattr(args, "check", False):
+        return {"valid": True, "scenario": args.scenario_name, "watch": args.watch,
+                "steps": [{"type": s.kind, "name": s.name} for s in args.steps]}
     if args.action == "review":
         from video_review import review_file
-        return review_file(args.video, args.out, args.start, args.seconds)
+        return review_file(args.video, args.out, args.start, args.seconds, step=args.step, show_touches=args.show_touches)
     devices = [d for d in await list_devices() if d.is_usb and (not args.udid or d.serial == args.udid)]
     if len(devices) != 1:
         raise ValueError(f"{len(devices)} matching USB devices. Connect and trust one device or select --udid.")
@@ -289,7 +275,7 @@ async def run(args):
         developer = await device.get_developer_mode_status()
         needs_native = any(s.native for s in getattr(args, "steps", ())) or args.action in ("record", "tap", "swipe", "pinch") or (
             getattr(args, "out", None) and getattr(args, "image", "device") == "device")
-        if needs_native and not developer:
+        if (needs_native or getattr(args, "screenshots", None)) and not developer:
             raise ValueError("Developer Mode is off. Enable it for native input or full device PNGs. "
                              "Use --image page for a WebKit-only PNG.")
         async with closing_service(WebinspectorService(device)) as inspector:
@@ -330,8 +316,11 @@ async def run(args):
                 if args.action in ("wait", "type", "key"):
                     return {**result, **await run_steps(args, udid, measure, evaluate_phase)}
                 if args.action in ("trace", "run", "record"):
+                    async def screenshot(path, metrics):
+                        return await capture(target, udid, args.url, metrics, path, "device")
+
                     plan = await run_plan(args, udid, device.product_version, measure, evaluate_phase,
-                                          lambda: reload_tab(target, args.url))
+                                          lambda: reload_tab(target, args.url), screenshot)
                     return {**result, **plan}
                 if getattr(args, "steps", None):
                     step = args.steps[0]
@@ -366,7 +355,7 @@ if __name__ == "__main__":
         options = arguments()
         extra = sum(10 + s.duration + s.count * (s.interval + s.hold) + .2 * len(s.value or "")
                     for s in getattr(options, "steps", ()))
-        timeout = (80 + extra) * getattr(options, "repeat", 1)
+        timeout = (80 + extra + 40 * sum(s.kind == "screenshot" for s in getattr(options, "steps", ()))) * getattr(options, "repeat", 1)
         print(json.dumps(asyncio.run(asyncio.wait_for(run(options), timeout=timeout)), ensure_ascii=True))
     except TapError as error:
         print(json.dumps(error.details, ensure_ascii=True), file=sys.stderr)

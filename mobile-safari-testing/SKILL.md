@@ -64,20 +64,32 @@ Invoke-IPhone run $url --fast --tap '#plus' --then --wait .06 --then --tap '#min
 
 Use the default mode when a step reveals or moves the next target. Use `--fast` only for targets already visible together. It calibrates every touch before the first input and rechecks the target at dispatch. A change can abort the plan. Host and device overhead affect timing. Subtract the previous `endSeconds` from the next `startSeconds` for the actual host gap.
 
-For replay, save a JSON array to `scenario.json`. Each object describes one step with flag names minus the leading dashes. Use numbers for timing and counts.
+For replay, save a JSON object with a nonempty `steps` array to `scenario.json`. Add a scenario `name` and a list of selectors to `watch` as needed. Keep the URL and output paths on the command line so the file works across builds. Each step uses flag names without the leading dashes and numbers for timing and counts. Use unique step names to find transitions in recordings and failures. Additional `--watch` flags extend the file's watch list.
 
 ```json
-[
-  {"tap": "#open"},
-  {"stable": "#dialog", "timeout": 2},
-  {"tap": "#close"},
-  {"hidden": "#dialog"}
-]
+{
+  "name": "Dialog dismissal",
+  "watch": ["#dialog"],
+  "steps": [
+    {"tap": "#open", "name": "Open dialog"},
+    {"stable": "#dialog", "timeout": 2},
+    {"screenshot": "Dialog visible"},
+    {"tap": "#close", "name": "Close dialog"},
+    {"hidden": "#dialog"}
+  ]
+}
 ```
 
 ```powershell
-Invoke-IPhone run $url --steps scenario.json --repeat 20 --stop-on-failure
+Invoke-IPhone run $url --scenario scenario.json --check
+Invoke-IPhone run $url --scenario scenario.json --screenshots artifacts/dialog-images
+Invoke-IPhone run $url --scenario scenario.json --record artifacts/dialog --show-touches
+Invoke-IPhone review artifacts/dialog --step 'Close dialog' --out artifacts/close-detail
 ```
+
+Use `run --help` for examples and `--check` to validate syntax offline. It cannot verify selectors or device access. Inline steps take `--name 'Close dialog'` and `--screenshot 'Dialog visible'`. A screenshot label becomes its step name by default. Names are included in output, so keep them free of private data.
+
+Without video, `--screenshots NEW_DIR` captures the full device at each checkpoint. During recording the CLI exports the video frame displayed at the checkpoint's estimated timestamp after recording ends. Check `screenshot.index` and `screenshot.seconds` for the actual frame. Both modes write numbered PNGs with JPEG previews. Wait for the state you want before taking a screenshot.
 
 The first run uses the current page. Further runs reload it unless you pass `--keep-state`. Reloading preserves persisted app and server data. Repeat only scenarios safe to replay. Multiple recordings use separate `run-001`, `run-002` directories. Check `passed`, `failed` and `runs`. A failure exits nonzero and prints JSON to stderr. Unknown dispatch or a setup failure can end the series early. Inspect `step`, `completedSteps`, `dispatched` and the last observed `state` before retrying.
 
@@ -187,6 +199,10 @@ Each step takes its own options. `--out` and `--watch` apply to the whole clip. 
 If a step fails after video has started, `record` exits with an error and returns the saved `video`, `sheet` and `timeline` paths in its JSON on stderr. Open the last frame in `frames.jpg` and check `timeline.json` → `failure` in a recording marked `partial`. Use `seconds` to locate the failure in the clip and `selector`, `blocker` or `count` to distinguish a visible obstruction from a selector mismatch. `step` is one-based, `completedSteps` counts completed steps including waits, and `dispatched` refers to the reported step. Check the current page state before retrying. Saving a clip requires a decodable frame; a `saveError` describes a failure while publishing it.
 
 ## Review a recording
+
+For a recording directory, use `review DIR --step 'Close dialog' --out NEW_DIR` to select the named step with 0.1 seconds of lead-in and 1.5 seconds of follow-up. Override the window length with `--seconds`. A named failure can also be reviewed in a partial recording.
+
+Add `--show-touches` to an automated recording or to `review DIR` to generate a separate, full-length `touches.mp4`. Its rings illustrate completed gestures using calibrated paths and approximate host timing. Use the original `video.mp4` for timing analysis and Safari receipts to verify contact. Manual touches are unavailable.
 
 Use `review` offline on an existing MOV or MP4, including a `video.mp4` from `record`. Narrow the frame sheet to the transition with `--start` and `--seconds`. This example covers 1.2–1.8 seconds and writes to a new directory.
 

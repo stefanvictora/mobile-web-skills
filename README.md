@@ -112,6 +112,8 @@ The [Safari CLI](mobile-safari-testing/scripts/selector_tap.py) finds an element
 
 On iOS 27+, [`record`](mobile-safari-testing/SKILL.md#record-a-keyboard-transition) saves a silent video, a timestamped contact sheet and a JSON timeline. You can also [review an existing MOV or MP4](mobile-safari-testing/SKILL.md#review-a-recording) offline without a connected device.
 
+The [keyboard scenario](examples/keyboard.json) gives each tap a name. Use [the same file on both versions](docs/development.md#try-the-checkout-on-a-device), then review the transition by name with `review artifacts/before --step "Dismiss keyboard" --out artifacts/detail`. Add `--show-touches` for a separate video illustrating the automated gestures.
+
 **Before sharing**, check the video and contact sheet for notifications, keyboard suggestions and private URLs. The recorder captures the entire screen.
 
 In the original recording, the keyboard is already off screen in **frame 81**. One frame later, Safari reports a taller viewport and the panel shrinks from **343 to 262 CSS pixels**.

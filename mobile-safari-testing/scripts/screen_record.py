@@ -203,7 +203,22 @@ async def record(args, udid, ios, measure, evaluate_phase):
             windows = [(g["startSeconds"], g["endSeconds"]) for g in gestures]
             if failure:
                 windows.append((sequence.attempt if sequence.index > len(gestures) else end, end))
-            summary = await asyncio.to_thread(review_video, work / "video.mp4", work, gesture_windows=windows)
+            summary = await asyncio.to_thread(review_video, work / "video.mp4", work, gesture_windows=windows,
+                                              steps=gestures, destination=dest,
+                                              failure=failure.details if failure else None)
+            if getattr(args, "scenario_name", None):
+                summary["scenario"] = args.scenario_name
+            shots = [g["screenshot"] | {"name": g["name"]} for g in gestures if "screenshot" in g]
+            if shots:
+                summary["screenshots"] = shots
+            if getattr(args, "show_touches", False) and any(g.get("panelPaths") for g in gestures):
+                from touch_video import render_touches
+                try:
+                    await asyncio.to_thread(render_touches, work / "video.mp4", work / "touches.mp4", gestures)
+                    summary["touches"] = str(dest / "touches.mp4")
+                except Exception as exc:
+                    summary["touchesError"] = str(exc)
+                    (work / "touches.mp4").unlink(missing_ok=True)
             single = gestures[0] if len(args.steps) == 1 and gestures else None
             tap = single if single and single["type"] == "tap" else None
             status = "partial" if failure else "complete"
@@ -224,4 +239,7 @@ async def record(args, udid, ios, measure, evaluate_phase):
     if failure:
         failure.details.update(status=status, video=bundle["video"], sheet=bundle["sheet"], timeline=bundle["timeline"])
         raise failure
+    if "touchesError" in bundle:
+        raise TapError("touch_render_failed", "Recording saved. Retry with review --show-touches.",
+                       dispatched=True, **bundle)
     return {**bundle, **sequence.trace}

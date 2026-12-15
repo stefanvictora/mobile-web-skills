@@ -246,6 +246,13 @@ async def prepare_gesture(services, url, selector, evaluate_phase, *, direction=
         if gesture == "pinch":
             first, second = pinch_paths(point, end, direction, factor)
             result["factor"] = factor
+            result["panelPaths"] = [first, second]
+        elif gesture == "two-finger-tap":
+            result["panelPaths"] = [point + point, end + end]
+        elif direction or gesture == "drag":
+            result["panelPaths"] = [point + end]
+        else:
+            result["panelPaths"] = [point + point]
         latest = select_display(await info.get_display_info())
         if any(display.get(k) != latest.get(k) for k in ("displayId", "currentOrientation", "nativeSize")):
             raise TapError("display_changed", "Display changed during calibration.")
