@@ -175,6 +175,25 @@ uv run --python 3.14 --script $cli record $url --tap '#composer' --watch '.compo
 
 **Open `frames.jpg` first.** Each label gives the frame's video timestamp. For an automated gesture, the sheet selects up to twelve frames based on visible changes during and around the gesture. In `timeline.json`, the PC timestamps input and viewport measurements. Alignment with the video is approximate. Inspect `video.mp4` before attributing a gap between frames to an animation hitch.
 
+## Diagnose scroll and keyboard motion
+
+Use `--diagnostics` on `record`, `run --record` or `trace --record` when a jump happens between ordinary samples. Start with one short transition. Include the scroller and toolbar in `--watch`. For an editor, try the following with selectors from the page.
+
+```powershell
+Invoke-IPhone record $url --tap '#editor' --watch '#scroller' --watch '.toolbar' --diagnostics --stacks --watch-caret --track-visual '.entry-heading' --seconds 2 --out artifacts/before
+Invoke-IPhone compare artifacts/before artifacts/after --out artifacts/comparison
+```
+
+The last three diagnostic flags each enable `--diagnostics` automatically. Omit them when unnecessary. The CLI collects measurements inside the main document and transfers the buffer after capture. Look at `viewport-chart.png` for timing, then inspect `timeline.json` → `diagnostics`.
+
+- **Frames** replace ordinary `samples`. Each `frames[]` entry contains inner and layout heights, `visual` viewport geometry and zoom, `scrollY`, and watched rectangles with `scrollTop` in CSS pixels. A frame represents a requestAnimationFrame callback. Safari can skip callbacks or composite movement independently. Check `maxAnimationGapMs`, `droppedFrames` and `droppedEvents` in the summary. Limits are 3,600 frames and 4,000 events.
+- **Timing** uses the same browser clock for frames and `events[]`. Estimate video seconds with `startSeconds + ms / 1000`. The start uses the midpoint of a Web Inspector round trip (`startRoundTripMs`). Video delivery introduces additional uncertainty. Avoid inferring exact ordering across clocks.
+- **Scroll source**. Find `window.scroll`, `element.scroll` or `visualViewport.resize` and check nearby `JS ` calls. Diagnostics temporarily wraps window and element scrolling methods, the element scrollTop setter and HTML focus. `--stacks` adds call stacks, which can include private URLs. Check `unsupported` for missing hooks. Calls may come from CLI target preparation. Cached functions, other frames, user gestures and browser scrolling can bypass hooks. A missing call leaves the cause open. Repeat without diagnostics to check for timing effects.
+- **Caret**. With `--watch-caret`, check focus and selection IDs, offsets and `caret.inViewport`. A positive `gapsBelow[].px` means the watched top edge is below the caret bottom. Geometry cannot prove visibility through overlays. An empty editable block may supply a line estimate (`empty-block`). Native inputs and textareas report selection offsets only. A null rectangle means unknown.
+- **Video**. `--track-visual CSS` adds one watch and calibrates the screen using two temporary markers before recording. Choose a unique, visible, high-contrast element with stable content and horizontal position. The first video frame supplies the template. Inspect `tracking.points` for vertical displacement in initial CSS pixels. Zoom, occlusion, changing text and repeated patterns can break the match. Check `missing`, null displacements and `trackingError` before drawing conclusions. Metrics require at least two valid observations and 75% coverage. Compare `summary.tracking.dom` (rectangle y) and `summary.tracking.visual` (video) from the first trusted touch, or from diagnostics start without a touch.
+
+Repeat the same steps on the changed page, writing to `artifacts/after`. Offline `compare` prints metrics for the shared time window after the first trusted touch. For ordinary recordings it uses the host dispatch time of the first confirmed gesture. Add `--out NEW_DIR` to save `comparison.json` and a side-by-side 30 fps `comparison.mp4`. Metrics use the original samples. Movement is peak-to-peak, a jump is a step of at least 8 CSS pixels between consecutive valid observations, and settling requires the final position to stay within 2 pixels for at least 150 ms. Missing matches interrupt consecutive measurements. Use the same sampling mode in both runs.
+
 ## Record a swipe or pinch
 
 Choose one gesture and a unique CSS selector. Use `--watch` on a moving slide or a scaling map feature to measure the effect visible in the video.

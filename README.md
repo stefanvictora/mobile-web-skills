@@ -124,6 +124,8 @@ On iOS 27+, [`record`](mobile-safari-testing/SKILL.md#record-a-keyboard-transiti
 
 Open `frames.jpg` first. The automatic sheet highlights motion around inputs and can show adjacent frames on either side of a delayed jump. To sample the whole recording at regular intervals, use `review artifacts/before --start 0 --out artifacts/overview`.
 
+For keyboard and scroll bugs, add [`--diagnostics`](mobile-safari-testing/SKILL.md#diagnose-scroll-and-keyboard-motion) to plot browser animation frames alongside scroll and focus calls. Add `--track-visual '.entry-heading'` to measure vertical movement in the video. Use `compare artifacts/before artifacts/after --out artifacts/comparison` to align two recordings at the first confirmed touch.
+
 The [keyboard scenario](examples/keyboard.json) gives each tap a name. Use [the same file on both versions](docs/development.md#try-the-checkout-on-a-device), then review the transition by name with `review artifacts/before --step "Dismiss keyboard" --out artifacts/detail`. Add `--show-touches` for a separate video illustrating the automated gestures.
 
 **Before sharing**, check the video and contact sheet for notifications, keyboard suggestions and private URLs. The recorder captures the entire screen.

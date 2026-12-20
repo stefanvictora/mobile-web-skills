@@ -271,6 +271,9 @@ async def run(args):
     if getattr(args, "check", False):
         return {"valid": True, "scenario": args.scenario_name, "watch": args.watch,
                 "steps": [{"type": s.kind, "name": s.name} for s in args.steps]}
+    if args.action == "compare":
+        from comparison import compare
+        return compare(args.before, args.after, args.out)
     if args.action == "review":
         from video_review import review_file
         return review_file(args.video, args.out, args.start, args.seconds, step=args.step, show_touches=args.show_touches)

@@ -117,22 +117,33 @@ async def record(args, udid, ios, measure, evaluate_phase):
     samples = []
     sequence = Sequence(args, measure, evaluate_phase, lambda: clock() - capture.first_received)
     gestures = sequence.results
+    diagnostics = calibration = data = None
+    if getattr(args, "diagnostics", False):
+        from diagnostics import Diagnostics
+        diagnostics = Diagnostics(args, evaluate_phase)
 
     async def sample():
         result = await measure()
         if not result["visible"]:
             raise ValueError("The test tab left the foreground during recording.")
-        if capture.ready.is_set():
+        if not diagnostics and capture.ready.is_set():
             samples.append({"seconds": round(clock() - capture.first_received, 4),
                             "visual": result["visual"], "elements": result["elements"]})
 
     async def monitor():
         while True:
-            await sample()
-            await asyncio.sleep(.075)
+            if diagnostics:
+                if not await evaluate_phase("url => location.href === url && document.visibilityState === 'visible'", args.url):
+                    raise ValueError("The test tab left the foreground during recording.")
+                await asyncio.sleep(.25)
+            else:
+                await sample()
+                await asyncio.sleep(.075)
 
     async def scenario(rsd):
         await asyncio.wait_for(capture.ready.wait(), 10)
+        if diagnostics:
+            await diagnostics.start(capture.first_received)
         async with sequence.tracing():
             if args.steps:
                 await asyncio.sleep(.25)
@@ -147,11 +158,14 @@ async def record(args, udid, ios, measure, evaluate_phase):
     rotation = stopped_at = None
 
     async def collect():
-        nonlocal rotation, stopped_at
+        nonlocal rotation, stopped_at, calibration, data
         async with UserspaceRsdTunnel(serial=udid, remotepairing_fallback=False) as rsd:
             async with DeviceInfoService(rsd) as info, DisplayService(rsd) as service:
                 display = select_display(await info.get_display_info())
                 rotation = display_rotation(display)
+                if diagnostics and args.track_visual:
+                    from visual_tracking import calibrate
+                    calibration = await calibrate(rsd, display, args.url, args.track_visual, evaluate_phase)
                 transport, address = open_media_receiver(service, (8 * 1024 * 1024, 1024 * 1024))
                 tasks = []
                 try:
@@ -170,6 +184,8 @@ async def record(args, udid, ios, measure, evaluate_phase):
                         task.cancel()
                     await asyncio.gather(*tasks, return_exceptions=True)
                     transport.close()
+                    if diagnostics:
+                        data = await diagnostics.finish()
                 final = select_display(await info.get_display_info())
                 if final["displayId"] != display["displayId"] or display_rotation(final) != rotation:
                     raise ValueError("The display rotated or switched during recording.")
@@ -202,6 +218,9 @@ async def record(args, udid, ios, measure, evaluate_phase):
             await asyncio.to_thread(write_mp4, work / "video.mp4", capture, rotation, end)
             summary = await asyncio.to_thread(review_video, work / "video.mp4", work, steps=gestures, destination=dest,
                                               failure=failure.details if failure else None)
+            if data is not None:
+                from diagnostics import analyze
+                summary.update(await asyncio.to_thread(analyze, data, work, dest, calibration))
             if getattr(args, "scenario_name", None):
                 summary["scenario"] = args.scenario_name
             shots = [g["screenshot"] | {"name": g["name"]} for g in gestures if "screenshot" in g]
@@ -219,12 +238,14 @@ async def record(args, udid, ios, measure, evaluate_phase):
             tap = single if single and single["type"] == "tap" else None
             status = "partial" if failure else "complete"
             bundle = publish_report(work, dest, {"video": str(dest / "video.mp4"), "url": args.url,
+                **({"diagnostics": data} if data is not None else {"samples": samples}),
                 "status": status, "failure": failure.details if failure else None,
-                **sequence.trace, "ios": ios, "summary": summary, "samples": samples,
+                **sequence.trace, "ios": ios, "summary": summary,
                 "gestures": gestures, "gesture": single,
                 "tapSeconds": tap["startSeconds"] if tap else None,
                 "tap": {k: v for k, v in tap.items() if k not in ("type", "startSeconds", "endSeconds")} if tap else None,
-                "timeReference": "Video PTS from device. Samples and gesture times use host time since first received frame."})
+                "timeReference": "Video PTS from device. Host seconds since first received frame. "
+                                 "Diagnostics ms relative to estimated startSeconds."})
     except (Exception, asyncio.CancelledError) as exc:
         if failure is not None:
             failure.details["saveError"] = str(exc) or "Saving the partial recording was interrupted."

@@ -316,6 +316,10 @@ def arguments(argv=None):
     commands = parser.add_subparsers(dest="action", required=True)
     doctor = commands.add_parser("doctor", help="check USB, Web Inspector, Developer Mode and optionally a visible URL")
     doctor.add_argument("url", nargs="?", type=parse_url, help="check the foreground tab without opening a page")
+    compare = commands.add_parser("compare", help="align two recordings at the first trusted touch and compare vertical motion")
+    compare.add_argument("before", type=Path)
+    compare.add_argument("after", type=Path)
+    compare.add_argument("--out", type=Path, metavar="NEW_DIR", help="also save comparison.mp4 and comparison.json")
     review = commands.add_parser("review", help="inspect a recording directory or local MOV/MP4 offline",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description="Create frames.jpg and timeline.json offline. Recording directories highlight motion around inputs.\n"
@@ -382,6 +386,10 @@ def arguments(argv=None):
             if action != "record":
                 cmd.add_argument("--screenshots", type=Path, metavar="NEW_DIR", help="save screenshot steps here when running without video")
             cmd.add_argument("--show-touches", action="store_true", help="also save touches.mp4 with estimated native touch positions")
+            cmd.add_argument("--diagnostics", action="store_true", help="record browser animation frames, scroll/focus calls and viewport-chart.png")
+            cmd.add_argument("--stacks", action="store_true", help="include JS call stacks (implies --diagnostics)")
+            cmd.add_argument("--watch-caret", action="store_true", help="sample selection and caret geometry (implies --diagnostics)")
+            cmd.add_argument("--track-visual", metavar="CSS", help="track a visible element vertically in video (implies --diagnostics)")
             cmd.add_argument("--check", action="store_true", help="validate syntax offline without device access or file output")
             cmd.add_argument("--events", action="store_true", default=action == "trace",
                              help="trace touch, focus, scroll, viewport, DOM and errors")
@@ -461,6 +469,14 @@ def arguments(argv=None):
             parser.error("--selector requires nonempty CSS")
         args.steps = (Step(args.action, args.selector, None, .3, None, None, args.duration),)
     if args.action in ("trace", "run", "record"):
+        if args.track_visual is not None and not args.track_visual.strip():
+            parser.error("--track-visual requires a nonempty CSS selector")
+        if args.stacks or args.watch_caret or args.track_visual:
+            args.diagnostics = True
+        if args.diagnostics and not args.out:
+            parser.error("--diagnostics, --stacks, --watch-caret and --track-visual require a recording (--record NEW_DIR)")
+        if args.track_visual and args.track_visual not in args.watch:
+            args.watch.append(args.track_visual)
         if args.seconds is not None and not (args.out or args.events):
             parser.error("--seconds requires recording or tracing, use --wait for a delay")
         if args.seconds is None:

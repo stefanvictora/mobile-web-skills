@@ -19,7 +19,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
-      - name: Test mobile-web-preview
-        run: node --test tests/mobile-preview.test.mjs
+      - name: Test preview and Safari diagnostics
+        run: node --test tests/mobile-preview.test.mjs tests/diagnostics.test.mjs
       - name: Test mobile-safari-testing
         run: uv run --python 3.14 --with pymobiledevice3==11.72.0 --with av==19.0.2 python -m unittest discover -s tests

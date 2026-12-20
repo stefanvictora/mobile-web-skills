@@ -7,7 +7,7 @@ Each top-level skill directory is a complete installation. Keep its scripts and 
 Run these commands from the repository root with Node.js 22.13+ and [uv](https://docs.astral.sh/uv/). The first Python run may download Python and packages. Match the dependency versions in [iphone.py](../mobile-safari-testing/scripts/iphone.py).
 
 ```powershell
-node --test tests/mobile-preview.test.mjs
+node --test tests/mobile-preview.test.mjs tests/diagnostics.test.mjs
 uv run --python 3.14 --with pymobiledevice3==11.72.0 --with av==19.0.2 python -m unittest discover -s tests
 ```
 

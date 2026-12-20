@@ -1,0 +1,148 @@
+"""Collect an in-page animation timeline and plot it on the browser clock."""
+import asyncio
+import json
+import uuid
+from contextlib import suppress
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFont
+
+START = Path(__file__).with_suffix(".js").read_text(encoding="utf-8")
+STOP = "key => window[key]?.stop?.() ?? 0"
+READ = "(key, offset) => window[key].read(offset)"
+RELEASE = "key => window[key]?.release?.() ?? false"
+
+
+class Diagnostics:
+    def __init__(self, args, evaluate):
+        self.args = args
+        self.evaluate = evaluate
+        self.key = "__iphone_diagnostics_" + uuid.uuid4().hex
+        self.started = False
+
+    async def start(self, origin):
+        clock = asyncio.get_running_loop().time
+        before = clock()
+        self.started = True
+        if not await self.evaluate(START, self.args.url, self.key, self.args.watch,
+                                   self.args.stacks, self.args.watch_caret):
+            raise ValueError("Expected the visible test tab before diagnostics.")
+        after = clock()
+        self.offset = (before + after) / 2 - origin
+        self.round_trip = (after - before) * 1000
+
+    async def finish(self):
+        if not self.started:
+            return {"error": "diagnostics_not_started"}
+        try:
+            async with asyncio.timeout(15):
+                size = await self.evaluate(STOP, self.key)
+                if not size:
+                    return {"error": "diagnostics_lost"}
+                chunks = [await self.evaluate(READ, self.key, i) for i in range(0, size, 65536)]
+                report = json.loads("".join(chunks))
+                report.update(startSeconds=round(self.offset, 6), startRoundTripMs=round(self.round_trip, 2))
+                return report
+        except Exception as exc:
+            return {"error": "diagnostics_lost", "message": str(exc) or type(exc).__name__}
+        finally:
+            with suppress(Exception):
+                await asyncio.wait_for(self.evaluate(RELEASE, self.key), 2)
+
+
+def first_touch(data):
+    for event in data.get("events", []):
+        if event.get("trusted") and (event["type"] == "touchstart" or
+                                     event["type"] == "pointerdown" and event.get("pointer") == "touch"):
+            return data["startSeconds"] + event["ms"] / 1000
+    return None
+
+
+def chart(data, path):
+    frames = data["frames"]
+    series = [
+        ("window.innerHeight", [f["innerHeight"] for f in frames]),
+        ("document.clientHeight", [f["clientHeight"] for f in frames]),
+        ("window.scrollY", [f["scrollY"] for f in frames]),
+    ]
+    for field in ("height", "offsetTop", "pageTop", "scale"):
+        series.append(("visual." + field, [f["visual"][field] for f in frames]))
+    for i, element in enumerate(frames[0]["elements"]):
+        for field in ("y", "scrollTop"):
+            series.append((element["selector"] + " " + field, [f["elements"][i].get(field) for f in frames]))
+    if "caret" in frames[0]:
+        series.append(("caret y", [(f["caret"].get("rect") or {}).get("y") for f in frames]))
+    if "tracking" in data:
+        points = data["tracking"]["points"]
+        series.append(("video displacement", [p["dy"] for p in points]))
+    markers = {"touch": "#126b54", "focus": "#9c3994", "resize": "#bb550c",
+               "scroll": "#2166b3", "JS": "#a32238"}
+    left, right, top, row = 272, 1250, 130, 77
+    bottom = top + row * len(series)
+    image = Image.new("RGB", (1300, bottom + 45), "#f6f8fa")
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.load_default(size=15)
+    ink = "#182841"
+    draw.text((20, 12), "Safari viewport   /   ms from diagnostics start   /   independent ranges in CSS px (except scale)",
+              font=ImageFont.load_default(size=19), fill=ink)
+    def x(ms):
+        return left + round(ms * (right - left) / max(1, data["durationMs"]))
+
+    for tick in range(11):
+        ms = data["durationMs"] * tick / 10
+        draw.line((x(ms), 46, x(ms), bottom), fill="#dbe2ea")
+        draw.text((x(ms), bottom + 12), str(round(ms)), anchor="mt", fill=ink, font=font)
+    for i, (kind, color) in enumerate(markers.items()):
+        y = 44 + i * 16
+        draw.text((20, y), kind, fill=color, font=font)
+        for event in data["events"]:
+            name = event["type"]
+            group = ("JS" if name.startswith("JS ") else "touch" if name in ("pointerdown", "touchstart")
+                     else "focus" if name in ("focus", "blur") else name.split(".")[-1])
+            if group == kind:
+                at = x(event["ms"])
+                draw.line((at, y, at, y + 13), fill=color, width=2)
+    for i, (label, values) in enumerate(series):
+        y = top + i * row
+        draw.line((20, y, right, y), fill="#dbe2ea")
+        draw.text((20, y + 14), label if len(label) <= 29 else "..." + label[-26:], fill=ink, font=font)
+        valid = [v for v in values if v is not None]
+        if not valid:
+            continue
+        low, high = min(valid), max(valid)
+        draw.text((20, y + 39), f"{low:.2f} to {high:.2f}", fill="#4a6078", font=font)
+        times = (p["ms"] for p in points) if label == "video displacement" else (f["ms"] for f in frames)
+        last = None
+        for ms, v in zip(times, values):
+            if v is None or not 0 <= ms <= data["durationMs"]:
+                last = None
+                continue
+            ratio = (v - low) / (high - low) if high > low else .5
+            point = (x(ms), y + 63 - round(50 * ratio))
+            draw.line((last or point, point), fill="#116793", width=2)
+            last = point
+    image.save(path)
+
+
+def analyze(data, work, dest, calibration):
+    """Keep raw data and video even when an optional analysis fails."""
+    if not data.get("frames"):
+        return {"diagnosticsError": data.get("error", "No animation frames received.")}
+    frames = data["frames"]
+    summary = {"animationFrames": len(frames), "droppedFrames": data["droppedFrames"],
+               "droppedEvents": data["droppedEvents"], "unsupported": data["unsupported"],
+               "firstTouchSeconds": first_touch(data),
+               "maxAnimationGapMs": round(max((b["ms"] - a["ms"] for a, b in zip(frames, frames[1:])), default=0), 2)}
+    if calibration:
+        from visual_tracking import track
+        try:
+            data["tracking"] = track(work / "video.mp4", data, calibration)
+            summary["tracking"] = data["tracking"]["summary"]
+        except Exception as exc:
+            summary["trackingError"] = str(exc)
+    try:
+        chart(data, work / "viewport-chart.png")
+        summary["chart"] = str(dest / "viewport-chart.png")
+    except Exception as exc:
+        summary["chartError"] = str(exc)
+    return summary

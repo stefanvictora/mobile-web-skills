@@ -15,7 +15,7 @@ function selectorGesture(url, selector, key, action, colors, direction, factor, 
   if (matches.length !== 1)
     return fail('selector_count', 'Expected exactly one matching element.', {count: matches.length});
   const el = matches[0];
-  if (el.matches(':disabled') || el.closest('[inert]') ||
+  if ((action !== 'visual' && action !== 'parkVisual' && (el.matches(':disabled') || el.closest('[inert]'))) ||
       !el.checkVisibility({opacityProperty: true, visibilityProperty: true}))
     return fail('target_unavailable', 'The selected element is hidden, disabled or inert.');
 
@@ -56,7 +56,7 @@ function selectorGesture(url, selector, key, action, colors, direction, factor, 
     blocker ??= identify(top);
     return false;
   };
-  if (action === 'arm' || action === 'park') {
+  if (action === 'arm' || action === 'park' || action === 'parkVisual') {
     if (!state || state.el !== el || JSON.stringify(geometry()) !== state.geometry)
       return fail('target_moved', 'The document or viewport changed during calibration.');
     for (const {marker, x, y} of state.markers) {
@@ -66,7 +66,7 @@ function selectorGesture(url, selector, key, action, colors, direction, factor, 
       marker.remove();
     }
     state.markers.length = 0;
-    if (action === 'park') return true;
+    if (action !== 'arm') return true;
     if (to && (state.destination !== destination || !destination.contains(hit(state.end.x, state.end.y))))
       return fail('target_moved', 'Drag destination changed.', {to});
     if (!state.path.every(hittable))
@@ -84,7 +84,7 @@ function selectorGesture(url, selector, key, action, colors, direction, factor, 
     left: viewport.offsetLeft, top: viewport.offsetTop,
     right: viewport.offsetLeft + viewport.width, bottom: viewport.offsetTop + viewport.height,
   }] : visibleRects();
-  if (!rects.length && !to) {
+  if (!rects.length && !to && action !== 'visual') {
     el.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
     rects = visibleRects();
   }
@@ -125,7 +125,7 @@ function selectorGesture(url, selector, key, action, colors, direction, factor, 
   let path;
   for (const rect of rects) {
     for (const candidate of candidates(rect))
-      if (candidate.every(hittable)) { path = candidate; break; }
+      if (action === 'visual' || candidate.every(hittable)) { path = candidate; break; }
     if (path) break;
   }
   if (!path) {
@@ -199,6 +199,13 @@ function selectorGesture(url, selector, key, action, colors, direction, factor, 
   };
   window[key] = session;
   session.timer = setTimeout(session.cleanup, 300000);
+  if (action === 'visual') {
+    const y = viewport.offsetTop + viewport.height / 2;
+    const span = viewport.width / 2, x = viewport.offsetLeft + span / 2;
+    placeMarker({x, y}, colors);
+    placeMarker({x: x + span, y}, colors.with(4, '#00ff00'));
+    return {x, y, span, rect: rects[0]};
+  }
   const start = path[0];
   placeMarker(start, colors);
   const result = {clientPoint: [start.x, start.y]};

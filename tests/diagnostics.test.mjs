@@ -1,0 +1,82 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+
+const script = readFileSync(new URL('../mobile-safari-testing/scripts/diagnostics.js', import.meta.url), 'utf8');
+
+function page() {
+  let top = 0, pending, now = 0;
+  class Element {
+    get scrollTop() { return top; }
+    set scrollTop(value) { top = value; }
+    scroll() {}
+    scrollBy() {}
+    scrollTo(x, y) { this.scrollTop = y; }
+    scrollIntoView() { throw new Error('test error'); }
+  }
+  class HTMLElement extends Element {
+    focus(options) { return options.preventScroll; }
+    matches() { return false; }
+  }
+  const rect = {x: 2, y: 30, width: 40, height: 12, left: 2, right: 42, top: 30, bottom: 42};
+  const el = Object.assign(new HTMLElement(), {id: 'editor', localName: 'div', nodeType: 1,
+    isContentEditable: true, getBoundingClientRect: () => rect});
+  const document = {activeElement: el, visibilityState: 'visible', documentElement: {clientHeight: 700},
+    querySelector: () => el, hasFocus: () => true,
+    getSelection: () => ({rangeCount: 1, focusNode: el, anchorNode: el, focusOffset: 0, anchorOffset: 0}),
+    createRange: () => ({setStart() {}, collapse() {}, getClientRects: () => []})};
+  const visualViewport = Object.assign(new EventTarget(), {width: 350, height: 400, offsetLeft: 0,
+    offsetTop: 1, pageLeft: 0, pageTop: 3, scale: 1});
+  const window = Object.assign(new EventTarget(), {visualViewport, innerHeight: 650, scrollY: 2,
+    scroll() {}, scrollBy() {}, scrollTo() { return 7; }});
+  const start = runInNewContext('(' + script + ')', {window, Element, HTMLElement, document,
+    location: {href: 'test'}, performance: {now: () => now}, AbortController,
+    setTimeout: () => 1, clearTimeout() {}, requestAnimationFrame: cb => { pending = cb; return 1; },
+    cancelAnimationFrame: () => { pending = null; }});
+  return {start, window, el, Element, frame(ms) { now = ms; pending(); }};
+}
+
+test('frames, JS calls, viewport events and caret share a clock and hooks are restored', () => {
+  const {start, window, el, Element, frame} = page();
+  const original = window.scrollTo;
+  const setter = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
+  assert.equal(start('test', 'probe', ['#editor'], true, true), true);
+  frame(10);
+  let reads = 0;
+  assert.equal(el.focus({get preventScroll() { reads++; return true; }}), true);
+  assert.equal(reads, 1);
+  el.focus({preventScroll: true});
+  el.scrollTo(0, 7);
+  assert.equal(window.scrollTo({top: 12}), 7);
+  assert.throws(() => el.scrollIntoView(), /test error/);
+  window.visualViewport.dispatchEvent(new Event('resize'));
+  frame(26);
+  window.probe.stop();
+  const data = JSON.parse(window.probe.read(0));
+  window.probe.release();
+  assert.equal(window.probe, undefined);
+  assert.equal(window.scrollTo, original);
+  assert.deepEqual(Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop'), setter);
+  assert.deepEqual(data.frames.map(f => [f.ms, f.elements[0].scrollTop]), [[10, 0], [26, 7]]);
+  assert.equal(data.frames[1].caret.source, 'empty-block');
+  assert.equal(data.frames[1].caret.gapsBelow[0].px, -12);
+  assert.equal(data.events[1].args[0].preventScroll, true);
+  assert.ok(data.events[1].stack);
+  assert.deepEqual(data.events.map(e => e.type), ['JS element.focus', 'JS element.focus',
+    'JS element.scrollTo', 'JS element.scrollTop', 'JS window.scrollTo',
+    'JS element.scrollIntoView', 'visualViewport.resize']);
+  assert.deepEqual(data.unsupported, []);
+});
+
+test('pagehide cleans up without undoing a later application patch', () => {
+  const {start, window, el} = page();
+  const original = el.focus;
+  start('test', 'probe', [], false, false);
+  const replacement = () => 42;
+  window.scrollTo = replacement;
+  window.dispatchEvent(new Event('pagehide'));
+  assert.equal(el.focus, original);
+  assert.equal(window.scrollTo, replacement);
+  assert.equal(window.probe, undefined);
+});
