@@ -14,7 +14,7 @@ from diagnostics import first_touch
 from selector_tap import SCRIPT, COLORS, TapError, locate_marker
 
 
-def screen_box(png, anchor):
+def screen_boxes(png, anchor):
     with Image.open(io.BytesIO(png)) as image:
         x, y, turns = locate_marker(image)
         right, other_y, orientation = locate_marker(image, endpoint=True)
@@ -26,19 +26,23 @@ def screen_box(png, anchor):
     if orientation != turns or abs(other_y - y) > 3 or right <= x:
         raise ValueError("Inconsistent marker positions during visual calibration.")
     scale = (right - x) / anchor["span"]
-    rect = anchor["rect"]
-    return {"left": (x + .5 + (rect["left"] - anchor["x"]) * scale) / width,
+    boxes = {}
+    for target in anchor["targets"]:
+        rect = target["rect"]
+        boxes[target["selector"]] = {
+            "left": (x + .5 + (rect["left"] - anchor["x"]) * scale) / width,
             "top": (y + .5 + (rect["top"] - anchor["y"]) * scale) / height,
             "width": (rect["right"] - rect["left"]) * scale / width,
             "height": (rect["bottom"] - rect["top"]) * scale / height,
             "cssWidth": width / scale, "cssHeight": height / scale}
+    return boxes
 
 
-async def calibrate(rsd, display, url, selector, evaluate):
+async def calibrate(rsd, display, url, selectors, evaluate):
     key = "__iphone_visual_" + uuid.uuid4().hex
 
     async def phase(action):
-        result = await evaluate(SCRIPT, url, selector, key, action, COLORS)
+        result = await evaluate(SCRIPT, url, selectors if action == "visual" else selectors[0], key, action, COLORS)
         if isinstance(result, dict) and "error" in result:
             raise TapError(**result)
         return result
@@ -49,13 +53,13 @@ async def calibrate(rsd, display, url, selector, evaluate):
             for attempt in range(2):
                 reply = await screen.capture_screenshot(display.get("uniqueId"))
                 try:
-                    box = await asyncio.to_thread(screen_box, reply["image"], anchor)
+                    boxes = await asyncio.to_thread(screen_boxes, reply["image"], anchor)
                     break
                 except TapError as exc:
                     if attempt or exc.details.get("markers") != 0:
                         raise
             await phase("parkVisual")
-            return {"selector": selector, **box}
+            return boxes
         finally:
             with suppress(Exception):
                 await asyncio.wait_for(phase("cleanup"), 2)
@@ -176,50 +180,77 @@ def visual_motion(points, start, end):
     return summary
 
 
-def track(source, data, box):
-    selector = box["selector"]
+class Target:
+    """Keep the template and match history separate for each selector."""
+    def __init__(self, image, box, elements):
+        self.elements = elements
+        self.points = []
+        left, top = round(box["left"] * image.width), round(box["top"] * image.height)
+        w, h = round(box["width"] * image.width), round(box["height"] * image.height)
+        if w < 6 or left < 0 or top < 0 or top + h > image.height or left + w > image.width:
+            raise ValueError("Choose a visible target inside the display.")
+        # Exclude focus rings and changing control borders from the template.
+        dx, dy = min(5, w // 10), min(5, h // 10)
+        self.left, self.width = left + dx, w - 2 * dx
+        self.template = VerticalTemplate(self.strip(image), top + dy, h - 2 * dy)
+
+    def strip(self, image, shift=0):
+        x = self.left + shift
+        return image.crop((x, 0, x + self.width, image.height)).resize((min(self.width, 96), image.height))
+
+    def observe(self, image, ms, index, offset_delta):
+        first, current = self.elements[0], self.elements[index]
+        hint = None
+        if self.points and current.get("y") is not None and first.get("y") is not None:
+            hint = current["y"] - first["y"] - offset_delta
+        dy, error, confidence = self.template.match(self.strip(image), hint)
+        if dy is None and hint is not None:
+            shift = round(current.get("x", 0) - first.get("x", 0))
+            if shift and 0 <= self.left + shift <= image.width - self.width:
+                dy, error, confidence = self.template.match(self.strip(image, shift), hint)
+        if not self.points and (dy is None or abs(dy) > 2):
+            raise ValueError("The initial video template is ambiguous. Choose a distinctive target.")
+        self.points.append({"ms": ms, "dy": dy, "error": error, "confidence": confidence})
+
+
+def track(source, data, boxes):
+    """Decode and orient each video frame once for all calibrated targets."""
     frames = data["frames"]
     times = [f["ms"] for f in frames]
-    elements = [next(e for e in f["elements"] if e["selector"] == selector) for f in frames]
-    dom = [{"ms": t, "dy": el.get("y")} for t, el in zip(times, elements)]
-    points = []
+    panel = next(iter(boxes.values()))
+    width = max(1, round(panel["cssWidth"]))
+    height = max(1, round(panel["cssHeight"]))
+    targets, results = {}, {}
     with av.open(str(source)) as video:
         for i, frame in enumerate(video.decode(video=0)):
-            if not i:
-                origin = frame.time
-                width = max(1, round(box["cssWidth"]))
-                height = max(1, round(box["cssHeight"]))
-                left, top = round(box["left"] * width), round(box["top"] * height)
-                w, h = round(box["width"] * width), round(box["height"] * height)
-                if w < 6 or left < 0 or top < 0 or top + h > height or left + w > width:
-                    raise ValueError("Choose a visible target inside the display.")
-                # Exclude focus rings and changing control borders from the template.
-                dx, dy = min(5, w // 10), min(5, h // 10)
-                left, top = left + dx, top + dy
-                w, h = w - 2 * dx, h - 2 * dy
             size = (height, width) if frame.rotation % 180 else (width, height)
             small = frame.reformat(width=size[0], height=size[1], format="rgb24")
             image = small.to_image().rotate(frame.rotation, expand=True).convert("L")
-            strip = image.crop((left, 0, left + w, height)).resize((min(w, 96), height))
             if not i:
-                template = VerticalTemplate(strip, top, h)
+                origin = frame.time
+                for selector, box in boxes.items():
+                    elements = [next(e for e in f["elements"] if e["selector"] == selector) for f in frames]
+                    try:
+                        targets[selector] = Target(image, box, elements)
+                    except ValueError as exc:
+                        results[selector] = {"summary": {"error": str(exc)}}
             ms = round((frame.time - origin - data["startSeconds"]) * 1000, 2)
             index = max(0, bisect.bisect_right(times, ms) - 1)
-            hint = None
-            if i and elements[index].get("y") is not None and elements[0].get("y") is not None:
-                hint = (elements[index]["y"] - elements[0]["y"]
-                        - frames[index]["visual"]["offsetTop"] + frames[0]["visual"]["offsetTop"])
-            dy, error, confidence = template.match(strip, hint)
-            if dy is None and hint is not None:
-                shift = round(elements[index].get("x", 0) - elements[0].get("x", 0))
-                if shift and 0 <= left + shift <= width - w:
-                    shifted = image.crop((left + shift, 0, left + shift + w, height)).resize(strip.size)
-                    dy, error, confidence = template.match(shifted, hint)
-            if not i and (dy is None or abs(dy) > 2):
-                raise ValueError("The initial video template is ambiguous. Choose a distinctive target.")
-            points.append({"ms": ms, "dy": dy, "error": error, "confidence": confidence})
+            offset_delta = frames[index]["visual"]["offsetTop"] - frames[0]["visual"]["offsetTop"]
+            for selector, target in list(targets.items()):
+                try:
+                    target.observe(image, ms, index, offset_delta)
+                except ValueError as exc:
+                    results[selector] = {"summary": {"error": str(exc)}}
+                    del targets[selector]
+            if not targets:
+                break
     touch = first_touch(data)
     start = (touch - data["startSeconds"]) * 1000 if touch is not None else 0
     end = data["durationMs"]
-    return {"summary": {"selector": selector, "dom": motion(dom, start, end),
-                        "visual": visual_motion(points, start, end)}, "calibration": box, "points": points}
+    for selector, target in targets.items():
+        dom = [{"ms": t, "dy": el.get("y")} for t, el in zip(times, target.elements)]
+        results[selector] = {"summary": {"dom": motion(dom, start, end),
+                                         "visual": visual_motion(target.points, start, end)},
+                             "calibration": boxes[selector], "points": target.points}
+    return results

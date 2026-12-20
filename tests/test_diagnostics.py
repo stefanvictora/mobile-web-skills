@@ -19,7 +19,7 @@ from screen_record import record, VideoCapture
 from selector_tap import COLORS, TapError
 from test_video_review import video_packets
 from video_review import review_file
-from visual_tracking import motion, screen_box, VerticalTemplate, visual_motion
+from visual_tracking import motion, screen_boxes, VerticalTemplate, visual_motion
 from keyboard_transition import keyboard_transitions
 
 
@@ -34,6 +34,59 @@ def timeline():
 
 
 class DiagnosticsTests(unittest.TestCase):
+    def test_dismissal_survives_same_tick_container_focus_and_separates_viewports(self):
+        data = timeline()
+        data["events"] = [
+            {"type": "focus", "ms": 10, "target": "div#editor", "targetId": 1, "isTextInput": True},
+            {"type": "blur", "ms": 501, "target": "div#editor", "targetId": 1,
+             "relatedTargetId": 2, "isTextInput": True},
+            {"type": "focus", "ms": 501, "target": "div#sheet", "targetId": 2,
+             "relatedTargetId": 1, "isTextInput": False},
+            {"type": "visualViewport.resize", "ms": 942, "height": 699, "scale": 1}]
+        data["frames"] = []
+        for t in (0, 100, 490, 520, 535, 585, 780, 940, 950, 1200):
+            layout = 699 if t == 0 or t >= 535 else 369 if t < 520 else 633
+            data["frames"].append({"ms": t, "clientHeight": layout, "innerHeight": 699,
+                                   "visual": {"height": 699 if t == 0 or t >= 950 else 369, "scale": 1},
+                                   "elements": [{"selector": "#sheet", "y": 10 if t < 585 else 30 if t < 780 else 90}]})
+        _, dismissal = keyboard_transitions(data)
+        self.assertEqual(dismissal["type"], "dismissal")
+        self.assertEqual(dismissal["focusEventMs"], 501)
+        self.assertEqual(dismissal["layoutViewport"]["heights"], [369, 633, 699])
+        self.assertEqual(dismissal["layoutViewport"]["restoredMs"], 34)
+        self.assertEqual(dismissal["visualViewport"]["restoredMs"], 441)
+        self.assertEqual(dismissal["viewportMismatchMs"], 407)
+        self.assertEqual(dismissal["elements"]["#sheet"]["dom"]["motionStartMs"], 84)
+        self.assertEqual(dismissal["elements"]["#sheet"]["dom"]["settlingMs"], 279)
+        # A recorded trace from before focus metadata was available can still be reviewed.
+        for event in data["events"]:
+            event.pop("isTextInput", None)
+        self.assertEqual(keyboard_transitions(data)[-1]["type"], "dismissal")
+
+    def test_text_focus_transfer_preserves_opening_baseline(self):
+        data = timeline()
+        for frame in data["frames"]:
+            frame["visual"]["height"] = 369 if 20 <= frame["ms"] < 300 else 699
+        data["events"] = [
+            {"type": "focus", "ms": 10, "target": "input#a", "targetId": 1, "isTextInput": True},
+            {"type": "blur", "ms": 200, "target": "input#a", "targetId": 1, "isTextInput": True,
+             "relatedTargetId": 2},
+            {"type": "focus", "ms": 201, "target": "textarea#b", "targetId": 2, "isTextInput": True,
+             "relatedTargetId": 1},
+            {"type": "blur", "ms": 250, "target": "textarea#b", "targetId": 2, "isTextInput": True}]
+        opened, transfer, closed = keyboard_transitions(data)
+        self.assertEqual([t["type"] for t in (opened, transfer, closed)], ["opening", "focus-transfer", "dismissal"])
+        self.assertEqual((transfer["target"], transfer["toTarget"]), ("input#a", "textarea#b"))
+        self.assertEqual(closed["visualViewport"]["restoredMs"], 50)
+        self.assertIsNone(closed["viewportMismatchMs"])
+        # A rapid transfer can occur before the first viewport resize, with null relatedTarget.
+        for event in data["events"][1:3]:
+            event["relatedTargetId"] = None
+            event["ms"] = 15
+        self.assertEqual([e["type"] for e in keyboard_transitions(data)], ["opening", "focus-transfer", "dismissal"])
+        data["events"][1]["relatedTargetId"] = 99
+        self.assertNotIn("focus-transfer", [e["type"] for e in keyboard_transitions(data)])
+
     def test_tracker_recovers_across_large_gap_without_inventing_a_jump(self):
         image = Image.new("L", (80, 650), 255)
         ImageDraw.Draw(image).text((3, 10), "Title", fill=0, font_size=20)
@@ -84,10 +137,12 @@ class DiagnosticsTests(unittest.TestCase):
     def test_options_are_session_wide_and_require_video(self):
         for action in ("run", "trace", "record"):
             argv = [action, "https://example.test", "--tap", "#a", "--watch-caret",
-                    "--then", "--wait", ".3", "--stacks", "--track-visual", "#title"]
+                    "--then", "--wait", ".3", "--stacks", "--track-visual", "#title",
+                    "--track-visual", "#nav", "--track-visual", "#title"]
             args = arguments(argv + ["--out" if action == "record" else "--record", "out"])
             self.assertTrue(args.diagnostics and args.watch_caret and args.stacks)
-            self.assertEqual(args.watch, ["#title"])
+            self.assertEqual(args.watch, ["#title", "#nav"])
+            self.assertEqual(args.track_visual, args.watch)
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 arguments(argv)
         self.assertFalse(arguments(["record", "https://example.test", "--out", "a"]).diagnostics)
@@ -105,8 +160,11 @@ class DiagnosticsTests(unittest.TestCase):
             with self.subTest(angle=angle):
                 buf = io.BytesIO()
                 screen.rotate(angle, expand=True).save(buf, "PNG")
-                box = screen_box(buf.getvalue(), {"x": 25, "y": 50, "span": 50,
-                    "rect": {"left": 5, "right": 60, "top": 10, "bottom": 20}})
+                boxes = screen_boxes(buf.getvalue(), {"x": 25, "y": 50, "span": 50,
+                    "targets": [{"selector": "#title", "rect": {"left": 5, "right": 60, "top": 10, "bottom": 20}},
+                                {"selector": "#nav", "rect": {"left": 5, "right": 60, "top": 40, "bottom": 55}}]})
+                box = boxes["#title"]
+                self.assertAlmostEqual(boxes["#nav"]["top"], 120.5 / 300)
                 self.assertAlmostEqual(box["top"], 60.5 / 300)
                 self.assertEqual(box["cssWidth"], 100)
 
@@ -114,6 +172,8 @@ class DiagnosticsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             data = timeline()
+            for frame in data["frames"]:
+                frame["elements"].extend([{"selector": "#nav", "y": 120}, {"selector": "#blank", "y": 95}])
             with av.open(str(root / "video.mp4"), "w") as movie:
                 stream = movie.add_stream("libx264", rate=20)
                 stream.width, stream.height = 120, 160
@@ -121,15 +181,19 @@ class DiagnosticsTests(unittest.TestCase):
                     image = Image.new("RGB", (120, 160), "white")
                     draw = ImageDraw.Draw(image)
                     draw.text((10, 10 + shift), "Heading", fill="black", font_size=16)
+                    draw.text((10, 120), "Settings", fill="black", font_size=16)
                     frame = av.VideoFrame.from_image(image)
                     frame.pts = tick
                     movie.mux(stream.encode(frame))
                 movie.mux(stream.encode(None))
-            summary = analyze(data, root, root, {"selector": "#title", "cssWidth": 120, "cssHeight": 160,
-                "top": 10 / 160, "height": 25 / 160, "left": 0, "width": .8})
+            box = {"cssWidth": 120, "cssHeight": 160, "height": 25 / 160, "left": 0, "width": .8}
+            summary = analyze(data, root, root, {css: box | {"top": top / 160}
+                              for css, top in (("#title", 10), ("#nav", 120), ("#blank", 95))})
             self.assertNotIn("trackingError", summary)
             self.assertTrue(Path(summary["chart"]).exists())
-            result = summary["tracking"]
+            result = summary["tracking"]["#title"]
+            self.assertEqual(summary["tracking"]["#nav"]["visual"]["movementPx"], 0)
+            self.assertIn("error", summary["tracking"]["#blank"])
             self.assertEqual(result["dom"]["movementPx"], 0)
             self.assertEqual(result["visual"]["movementPx"], 53)
             self.assertEqual(result["visual"]["largestJumpPx"], 51)
@@ -138,6 +202,7 @@ class DiagnosticsTests(unittest.TestCase):
             report = compare(root, root, root / "comparison")
             self.assertAlmostEqual(report["before"]["touchSeconds"], .05)
             self.assertEqual(report["after"]["metrics"]["video y #title"]["jumps"], 1)
+            self.assertEqual(report["after"]["metrics"]["video y #nav"]["jumps"], 0)
             with av.open(report["video"]) as video:
                 self.assertEqual(len(list(video.decode(video=0))), 15)
             data["events"] = [{"type": "blur", "target": "input#editor", "ms": 50}]
@@ -152,6 +217,9 @@ class DiagnosticsTests(unittest.TestCase):
             self.assertIn("unconfirmed", comparison["before"]["alignment"])
             review = review_file(root, root / "detail", None, None, step="Dismiss")
             self.assertEqual(review["keyboardTransitions"][0]["viewportSettledMs"], 50)
+            elements = review["keyboardTransitions"][0]["elements"]
+            self.assertEqual(elements["#nav"]["visual"]["movementPx"], 0)
+            self.assertEqual(elements["#title"]["visual"]["movementPx"], 53)
             later = review_file(root, root / "later", .3, None)
             self.assertNotIn("keyboardTransitions", later)
 

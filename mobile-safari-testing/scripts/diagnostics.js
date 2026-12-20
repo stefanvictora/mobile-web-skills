@@ -20,6 +20,17 @@ function diagnostics(url, key, selectors, stacks, watchCaret) {
   const visual = () => ({width: vv.width, height: vv.height, scale: vv.scale,
     offsetTop: vv.offsetTop, offsetLeft: vv.offsetLeft, pageTop: vv.pageTop, pageLeft: vv.pageLeft});
 
+  function focusDetails(target, relatedTarget) {
+    const tagName = target?.tagName ?? null;
+    const inputType = tagName === 'INPUT' ? target.type : null;
+    const isContentEditable = Boolean(target?.isContentEditable);
+    const textControl = tagName === 'TEXTAREA' ||
+      ['text', 'search', 'email', 'tel', 'url', 'password', 'number'].includes(inputType);
+    const isTextInput = textControl ? !target.disabled && !target.readOnly :
+      tagName !== 'INPUT' && isContentEditable;
+    return {tagName, inputType, isContentEditable, isTextInput, relatedTargetId: id(relatedTarget)};
+  }
+
   function caret(elements) {
     const active = document.activeElement;
     const focus = {active: name(active), activeId: id(active), documentFocused: document.hasFocus()};
@@ -137,6 +148,7 @@ function diagnostics(url, key, selectors, stacks, watchCaret) {
         const scope = target === document || target === window ? 'window' : 'element';
         log(type === 'scroll' ? scope + '.scroll' : type, {
           target: name(target), targetId: id(target), trusted: e.isTrusted, pointer: e.pointerType,
+          ...(type === 'focus' || type === 'blur' ? focusDetails(target, e.relatedTarget) : {}),
           scrollY: window.scrollY, scrollTop: target?.scrollTop});
       }, options);
     }

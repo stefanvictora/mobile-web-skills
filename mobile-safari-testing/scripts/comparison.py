@@ -5,7 +5,7 @@ from fractions import Fraction
 import av
 from PIL import Image, ImageDraw, ImageOps
 
-from diagnostics import first_touch
+from diagnostics import first_touch, visual_series
 from video_review import output_bundle
 from visual_tracking import motion, visual_motion
 
@@ -43,9 +43,8 @@ def metrics(timeline, touch, duration):
         for element in frame["elements"]:
             series.setdefault("DOM y " + element["selector"], []).append({"ms": at, "dy": element.get("y")})
     result = {name: motion(points, start, end) for name, points in series.items()}
-    if "tracking" in data:
-        track = data["tracking"]
-        result["video y " + track["summary"]["selector"]] = visual_motion(track["points"], start, end)
+    for selector, points in visual_series(data).items():
+        result["video y " + selector] = visual_motion(points, start, end)
     return result
 
 

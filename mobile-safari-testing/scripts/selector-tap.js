@@ -9,6 +9,8 @@ function selectorGesture(url, selector, key, action, colors, direction, factor, 
     return fail('tab_changed', 'The test URL left the foreground.');
   if (action === 'receipt') return state?.receipt ?? null;
 
+  const visualTargets = action === 'visual' ? selector : null;
+  if (visualTargets) selector = visualTargets[0];
   let matches;
   try { matches = selector === null ? [document.documentElement] : document.querySelectorAll(selector); }
   catch { return fail('invalid_selector', 'Invalid CSS selector.'); }
@@ -200,11 +202,21 @@ function selectorGesture(url, selector, key, action, colors, direction, factor, 
   window[key] = session;
   session.timer = setTimeout(session.cleanup, 300000);
   if (action === 'visual') {
+    const targets = [{selector, rect: rects[0]}];
+    for (const css of visualTargets.slice(1)) {
+      const nodes = document.querySelectorAll(css);
+      if (nodes.length !== 1)
+        return fail('selector_count', 'Expected one visual target.', {selector: css, count: nodes.length});
+      const rect = visibleRects(nodes[0])[0];
+      if (!rect || !nodes[0].checkVisibility({opacityProperty: true, visibilityProperty: true}))
+        return fail('target_unavailable', 'Visual target must be visible.', {selector: css});
+      targets.push({selector: css, rect});
+    }
     const y = viewport.offsetTop + viewport.height / 2;
     const span = viewport.width / 2, x = viewport.offsetLeft + span / 2;
     placeMarker({x, y}, colors);
     placeMarker({x: x + span, y}, colors.with(4, '#00ff00'));
-    return {x, y, span, rect: rects[0]};
+    return {x, y, span, targets};
   }
   const start = path[0];
   placeMarker(start, colors);

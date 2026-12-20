@@ -69,6 +69,35 @@ test('frames, JS calls, viewport events and caret share a clock and hooks are re
   assert.deepEqual(data.unsupported, []);
 });
 
+test('focus metadata distinguishes editable targets without logging their values', () => {
+  const {start, window, el} = page();
+  start('test', 'probe', [], false, false);
+  const field = {tagName: 'INPUT', localName: 'input', type: 'password', value: 'secret'};
+  el.tagName = 'DIV';
+  function send(type, target, relatedTarget = null) {
+    const event = new Event(type);
+    Object.defineProperties(event, {target: {value: target}, relatedTarget: {value: relatedTarget}});
+    window.dispatchEvent(event);
+  }
+  send('blur', el, field);
+  send('focus', field, el);
+  send('focus', {...field, readOnly: true});
+  send('focus', {...field, type: 'checkbox'});
+  send('focus', {tagName: 'DIV', localName: 'div'});
+  send('focus', {tagName: 'TEXTAREA', localName: 'textarea'});
+  window.probe.stop();
+  const json = window.probe.read(0);
+  window.probe.release();
+  assert.ok(!json.includes('secret'));
+  const {events} = JSON.parse(json);
+  assert.deepEqual(events.map(e => e.isTextInput), [true, true, false, false, false, true]);
+  assert.equal(events[0].isContentEditable, true);
+  assert.equal(events[0].relatedTargetId, events[1].targetId);
+  assert.equal(events[1].relatedTargetId, events[0].targetId);
+  assert.equal(events[1].tagName, 'INPUT');
+  assert.equal(events[1].inputType, 'password');
+});
+
 test('pagehide cleans up without undoing a later application patch', () => {
   const {start, window, el} = page();
   const original = el.focus;

@@ -58,6 +58,14 @@ def first_touch(data):
     return None
 
 
+def visual_series(data):
+    tracks = data.get("tracking", {})
+    # Saved single-target recordings can also be reviewed offline.
+    if isinstance(tracks.get("points"), list):
+        return {tracks["summary"]["selector"]: tracks["points"]}
+    return {selector: track["points"] for selector, track in tracks.items() if "points" in track}
+
+
 def chart(data, path):
     frames = data["frames"]
     series = [
@@ -72,9 +80,10 @@ def chart(data, path):
             series.append((element["selector"] + " " + field, [f["elements"][i].get(field) for f in frames]))
     if "caret" in frames[0]:
         series.append(("caret y", [(f["caret"].get("rect") or {}).get("y") for f in frames]))
-    if "tracking" in data:
-        points = data["tracking"]["points"]
-        series.append(("video displacement", [p["dy"] for p in points]))
+    frame_times = [f["ms"] for f in frames]
+    series = [(label, values, frame_times) for label, values in series]
+    for selector, points in visual_series(data).items():
+        series.append((selector + " video dy", [p["dy"] for p in points], [p["ms"] for p in points]))
     markers = {"touch": "#126b54", "focus": "#9c3994", "resize": "#bb550c",
                "scroll": "#2166b3", "JS": "#a32238"}
     left, right, top, row = 272, 1250, 130, 77
@@ -102,7 +111,7 @@ def chart(data, path):
             if group == kind:
                 at = x(event["ms"])
                 draw.line((at, y, at, y + 13), fill=color, width=2)
-    for i, (label, values) in enumerate(series):
+    for i, (label, values, times) in enumerate(series):
         y = top + i * row
         draw.line((20, y, right, y), fill="#dbe2ea")
         draw.text((20, y + 14), label if len(label) <= 29 else "..." + label[-26:], fill=ink, font=font)
@@ -111,7 +120,6 @@ def chart(data, path):
             continue
         low, high = min(valid), max(valid)
         draw.text((20, y + 39), f"{low:.2f} to {high:.2f}", fill="#4a6078", font=font)
-        times = (p["ms"] for p in points) if label == "video displacement" else (f["ms"] for f in frames)
         last = None
         for ms, v in zip(times, values):
             if v is None or not 0 <= ms <= data["durationMs"]:
@@ -137,7 +145,7 @@ def analyze(data, work, dest, calibration):
         from visual_tracking import track
         try:
             data["tracking"] = track(work / "video.mp4", data, calibration)
-            summary["tracking"] = data["tracking"]["summary"]
+            summary["tracking"] = {css: track["summary"] for css, track in data["tracking"].items()}
         except Exception as exc:
             summary["trackingError"] = str(exc)
     from keyboard_transition import keyboard_transitions
