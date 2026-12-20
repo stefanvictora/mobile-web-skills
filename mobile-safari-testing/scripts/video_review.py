@@ -218,6 +218,15 @@ def review_file(source, destination, start, seconds, *, step=None, show_touches=
             seconds = end + 1.5 - start
     with output_bundle(destination) as work:
         summary = review_video(source, work, start=start, seconds=seconds, label=step, steps=steps, failure=failure)
+        if "diagnostics" in timeline:
+            from keyboard_transition import keyboard_transitions
+            data = timeline["diagnostics"]
+            begin = start or 0
+            end = begin + seconds if seconds else summary["durationSeconds"]
+            transitions = [t for t in keyboard_transitions(data)
+                           if begin <= data["startSeconds"] + t["focusEventMs"] / 1000 <= end]
+            if transitions:
+                summary["keyboardTransitions"] = transitions
         if show_touches:
             from touch_video import render_touches
             render_touches(source, work / "touches.mp4", steps)

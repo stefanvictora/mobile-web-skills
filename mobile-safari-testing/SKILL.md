@@ -39,6 +39,7 @@ Invoke-IPhone run $url --tap '#show' --then --visible '#dialog' --then --tap '#c
 | Hold | `long-press $url --selector '#message' --duration .8` | `--long-press '#message' --duration .8` |
 | Two quick taps | `double-tap $url --selector '#photo'` | `--double-tap '#photo'` |
 | Tap burst | `tap $url --selector '#like' --count 5 --interval .08` | `--tap '#like' --count 5 --interval .08` |
+| Native screen point | `tap $url $x $y` | `--tap-screen $x $y --name 'Dismiss keyboard'` |
 | Reorder | `drag $url --from '#a' --to '#b' --hold .5 --duration .3` | `--drag '#a' --to '#b' --hold .5 --duration .3` |
 | Quick swipe | `flick $url up --selector '#feed'` | `--flick up --selector '#feed'` |
 | Two stationary fingers | `two-finger-tap $url --selector '#map'` | `--two-finger-tap '#map'` |
@@ -62,7 +63,7 @@ Invoke-IPhone run $url --fast --tap '#plus' --then --wait .06 --then --tap '#min
 
 `--viewport LABEL` captures the current layout and all session-wide `--watch` targets at that step. `--inspect html` lists controls across the document. Both work without native input. Read `steps` in the response or `gestures` in a recording timeline. Focus can precede keyboard animation, so choose the measurement point for the effect under test.
 
-Use the default mode when a step reveals or moves the next target. Use `--fast` only for targets already visible together. It calibrates every touch before the first input and rechecks the target at dispatch. A change can abort the plan. Host and device overhead affect timing. Subtract the previous `endSeconds` from the next `startSeconds` for the actual host gap.
+Use the default mode when a step reveals or moves the next target. Use `--fast` only for targets already visible together. It calibrates selector gestures before the first input and rechecks the target at dispatch. A change can abort the plan. Host and device overhead affect timing. Subtract the previous `endSeconds` from the next `startSeconds` for the actual host gap.
 
 For replay, save a JSON object with a nonempty `steps` array to `scenario.json`. Add a scenario `name` and a list of selectors to `watch` as needed. Keep the URL and output paths on the command line so the file works across builds. Each step uses flag names without the leading dashes and numbers for timing and counts. Use unique step names to find transitions in recordings and failures. Additional `--watch` flags extend the file's watch list.
 
@@ -134,6 +135,14 @@ The CLI samples points on the visible target and briefly displays a marker to ma
 
 For a point inside a canvas or another target without its own DOM element, use `tap $url $x $y`. Derive the coordinates from a current device screenshot as fractions of the panel in its native orientation, accounting for rotation.
 
+For native controls such as the keyboard checkmark, use `--tap-screen X Y` in `run`, `trace` or `record`. Both numbers range from 0 to 1 from the top left of the native panel. With the keyboard open, locate the control in a current device screenshot. Replace the example coordinates for your device, keyboard and orientation.
+
+```powershell
+Invoke-IPhone record $url --tap-screen 0.896 0.571 --name 'Dismiss keyboard' --diagnostics --watch '#sheet' --seconds 2 --out artifacts/dismiss
+```
+
+In JSON use `{"tap-screen":[0.896,0.571],"name":"Dismiss keyboard"}`. The CLI checks the foreground tab immediately before dispatch. Screen taps skip selector calibration, including in `--fast`. Check `point`, `startSeconds` and `endSeconds` in the step or recording's `gestures`. A successful dispatch has no DOM receipt. Verify the effect in the video or viewport before repeating a tap. If no trusted contact is available, `compare` can align at an unconfirmed screen tap dispatch.
+
 ## Test a native swipe
 
 Use `swipe $url up|down|left|right` in the visible test tab. Directions describe the finger on the screen as held. Use `up` to scroll further down a page. For a carousel or nested scroller, pass a unique CSS selector for its container. The CLI finds a hittable path inside it and reports whether a trusted touch started on the target or a descendant.
@@ -191,6 +200,10 @@ The last three diagnostic flags each enable `--diagnostics` automatically. Omit 
 - **Scroll source**. Find `window.scroll`, `element.scroll` or `visualViewport.resize` and check nearby `JS ` calls. Diagnostics temporarily wraps window and element scrolling methods, the element scrollTop setter and HTML focus. `--stacks` adds call stacks, which can include private URLs. Check `unsupported` for missing hooks. Calls may come from CLI target preparation. Cached functions, other frames, user gestures and browser scrolling can bypass hooks. A missing call leaves the cause open. Repeat without diagnostics to check for timing effects.
 - **Caret**. With `--watch-caret`, check focus and selection IDs, offsets and `caret.inViewport`. A positive `gapsBelow[].px` means the watched top edge is below the caret bottom. Geometry cannot prove visibility through overlays. An empty editable block may supply a line estimate (`empty-block`). Native inputs and textareas report selection offsets only. A null rectangle means unknown.
 - **Video**. `--track-visual CSS` adds one watch and calibrates the screen using two temporary markers before recording. Choose a unique, visible, high-contrast element with stable content and horizontal position. The first video frame supplies the template. Inspect `tracking.points` for vertical displacement in initial CSS pixels. Zoom, occlusion, changing text and repeated patterns can break the match. Check `missing`, null displacements and `trackingError` before drawing conclusions. Metrics require at least two valid observations and 75% coverage. Compare `summary.tracking.dom` (rectangle y) and `summary.tracking.visual` (video) from the first trusted touch, or from diagnostics start without a touch.
+
+The tracker searches the full height on every frame. When a match is uncertain, it retries using distinctive rows and the DOM position as a hint. Each point includes `confidence`, a heuristic from 0 to 1. Zero means no reliable match. With gaps, `tracking.visual.segments` reports each uninterrupted stretch with at least two matches. Segment times are relative to the analysis start. No step is measured across a gap.
+
+For keyboard issues, check `summary.keyboardTransitions` or run `review DIR --out NEW_DIR` on an existing diagnostic recording. A likely opening or dismissal requires a focus or blur followed by a visual height change of at least 100 CSS pixels at constant zoom within two seconds, before the next focus change. This can miss floating keyboards. `focusEventMs` uses the browser clock. Other times are relative to that event. Check `viewportSettledMs` and compare the watched elements' `dom` and `visual` measurements. Motion and reversals ignore changes up to 2 pixels. Record opening and dismissal together to measure `viewportRestoredMs` and absolute `finalPositionErrorPx` against the pre-opening state. Missing evidence yields null.
 
 Repeat the same steps on the changed page, writing to `artifacts/after`. Offline `compare` prints metrics for the shared time window after the first trusted touch. For ordinary recordings it uses the host dispatch time of the first confirmed gesture. Add `--out NEW_DIR` to save `comparison.json` and a side-by-side 30 fps `comparison.mp4`. Metrics use the original samples. Movement is peak-to-peak, a jump is a step of at least 8 CSS pixels between consecutive valid observations, and settling requires the final position to stay within 2 pixels for at least 150 ms. Missing matches interrupt consecutive measurements. Use the same sampling mode in both runs.
 

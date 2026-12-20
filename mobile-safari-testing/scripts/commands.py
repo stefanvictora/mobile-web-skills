@@ -48,6 +48,7 @@ class Step:
     value: str | None = None
     limit: int | None = None
     name: str | None = None
+    point: tuple[float, float] | None = None
 
     @property
     def condition(self):
@@ -72,7 +73,7 @@ def tap_options(parser, kind, args, prefix=""):
 
 
 CONDITIONS = ("visible", "hidden", "focused", "stable")
-ACTIONS = CONDITIONS + ("type", "key", "tap", "double_tap", "long_press", "swipe", "pinch", "wait", "drag",
+ACTIONS = CONDITIONS + ("type", "key", "tap", "tap_screen", "double_tap", "long_press", "swipe", "pinch", "wait", "drag",
                         "flick", "two_finger_tap", "inspect", "viewport", "screenshot")
 OPTIONS = ("selector", "duration", "factor", "axis", "count", "interval", "to", "hold", "timeout", "limit", "name")
 
@@ -103,7 +104,7 @@ def parse_step(parser, args, fields, prefix):
         parser.error(prefix + "choose one action per step, separated by --then")
     name, = kinds
     kind = name.replace("_", "-")
-    allowed = {"tap": {"count", "interval"}, "double-tap": {"interval"}, "long-press": {"duration"},
+    allowed = {"tap": {"count", "interval"}, "tap-screen": set(), "double-tap": {"interval"}, "long-press": {"duration"},
                "swipe": {"selector", "duration"}, "pinch": {"selector", "duration", "factor", "axis"},
                "drag": {"to", "hold", "duration"}, "wait": set(),
                "flick": {"selector", "duration"}, "two-finger-tap": {"axis"},
@@ -135,6 +136,10 @@ def parse_step(parser, args, fields, prefix):
         return Step(kind, fields[name], None, timeout, None, None)
     if kind == "wait":
         return Step(kind, None, None, args.wait, None, None)
+    if kind == "tap-screen":
+        if not all(0 <= n <= 1 for n in args.tap_screen):
+            parser.error(prefix + "--tap-screen requires native panel coordinates in [0, 1]")
+        return Step(kind, None, None, 0, None, None, point=tuple(args.tap_screen))
     count, interval = tap_options(parser, kind, args, prefix)
     selector = args.selector if kind in ("swipe", "pinch", "flick") else fields[name]
     if (selector is None and kind != "pinch") or (selector is not None and not selector.strip()):
@@ -166,6 +171,8 @@ class StepOption(argparse.Action):
 
 def add_steps(cmd):
     actions = cmd.add_argument_group("one action per step (use --then between steps)")
+    actions.add_argument("--tap-screen", action=StepOption, nargs=2, type=float, metavar=("X", "Y"),
+                         help="tap native panel fractions (0-1) without a DOM target or touch receipt")
     for name, help_text in {
         "tap": "tap one visible target, optionally with --count and --interval",
         "double-tap": "tap twice, optionally with --interval",
@@ -251,14 +258,20 @@ def read_scenario(parser, args):
             field = key.replace("-", "_")
             if field not in ACTIONS + OPTIONS or field in fields:
                 parser.error(f"step {i}: invalid option {key}")
-            if field in ("duration", "hold", "wait", "interval", "factor", "count", "timeout", "limit"):
+            if field == "tap_screen":
+                if not isinstance(value, list) or len(value) != 2 or any(type(n) not in (int, float) for n in value):
+                    parser.error(f"step {i}: expected tap-screen coordinates [x, y]")
+            elif field in ("duration", "hold", "wait", "interval", "factor", "count", "timeout", "limit"):
                 if type(value) not in (int, float) or (field in ("count", "limit") and type(value) is not int):
                     parser.error(f"step {i}: expected numeric {key}")
             elif not isinstance(value, str):
                 parser.error(f"step {i}: expected string {key}")
             fields[field] = value
         # Apply the same argparse choices, units and bounds as inline actions.
+        point = fields.pop("tap_screen", None)
         flags = ["--" + k.replace("_", "-") + "=" + str(v) for k, v in fields.items()]
+        if point is not None:
+            flags.extend(["--tap-screen", *map(str, point)])
         try:
             parsed = step_parser.parse_args(flags)
         except argparse.ArgumentError as exc:
@@ -293,7 +306,8 @@ demo.json (name and watch are optional):
   }}
 
 Use flag names without -- and JSON numbers for times and counts.
-Examples: {{"type": "Alex", "selector": "#name"}}, {{"wait": 0.5}}.
+Examples: {{"type": "Alex", "selector": "#name"}}, {{"wait": 0.5}}, {{"tap-screen": [0.896, 0.571]}}.
+Check screen coordinates on a current device screenshot. Screen taps have no DOM receipt.
 Use unique names. A screenshot label doubles as its step name by default.
 During recording screenshots come from the video. For device PNGs without video:
   iphone.py run URL --scenario demo.json --screenshots artifacts/images
@@ -393,7 +407,7 @@ def arguments(argv=None):
             cmd.add_argument("--check", action="store_true", help="validate syntax offline without device access or file output")
             cmd.add_argument("--events", action="store_true", default=action == "trace",
                              help="trace touch, focus, scroll, viewport, DOM and errors")
-            cmd.add_argument("--fast", action="store_true", help="pre-calibrate all targets before the first input")
+            cmd.add_argument("--fast", action="store_true", help="pre-calibrate selector gestures before the first input")
             cmd.add_argument("--repeat", type=int, default=1, help="run 1-100 times, reloading between runs")
             cmd.add_argument("--keep-state", action="store_true", help="skip reload between runs")
             cmd.add_argument("--stop-on-failure", action="store_true", help="end repetitions on first failed step")

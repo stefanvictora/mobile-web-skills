@@ -140,6 +140,9 @@ def analyze(data, work, dest, calibration):
             summary["tracking"] = data["tracking"]["summary"]
         except Exception as exc:
             summary["trackingError"] = str(exc)
+    from keyboard_transition import keyboard_transitions
+    if transitions := keyboard_transitions(data):
+        summary["keyboardTransitions"] = transitions
     try:
         chart(data, work / "viewport-chart.png")
         summary["chart"] = str(dest / "viewport-chart.png")

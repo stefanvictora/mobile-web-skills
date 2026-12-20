@@ -16,6 +16,55 @@ def cli(action, *flags):
 
 
 class Actions(unittest.IsolatedAsyncioTestCase):
+    async def test_native_screen_tap_has_timing_and_overlay_but_no_dom_receipt(self):
+        from sequence import Sequence
+        from touch_video import contacts
+        for action in ("run", "trace", "record"):
+            flags = ["--out" if action == "record" else "--record", "out", "--show-touches"]
+            args = cli(action, "--tap-screen", ".896", ".571", "--name", "Dismiss keyboard",
+                       "--then", "--viewport", "after", "--fast", *flags)
+            panel = AsyncMock()
+            services = AsyncMock()
+            services.__aenter__.return_value = (None, None, panel)
+            seq = Sequence(args, AsyncMock(return_value={"visible": True}), None, iter(range(6)).__next__)
+            with patch("sequence.touch_services", return_value=services):
+                await seq.execute(None)
+            panel.tap.assert_awaited_once_with(.896, .571)
+            tap = seq.results[0]
+            self.assertEqual((tap["type"], tap["name"], tap["startSeconds"], tap["endSeconds"]),
+                             ("tap-screen", "Dismiss keyboard", 1, 2))
+            self.assertTrue(tap["dispatched"])
+            self.assertNotIn("receipt", tap)
+            self.assertEqual(list(contacts(seq.results)), [(1, 1, 2, [[.896, .571, .896, .571]])])
+
+    async def test_screen_tap_checks_tab_and_never_retries_uncertain_dispatch(self):
+        from sequence import Sequence
+        from selector_tap import TapError
+        args = cli("run", "--tap-screen", "0", "1")
+        for visible in (False, True):
+            seq = Sequence(args, AsyncMock(return_value={"visible": visible}), None, lambda: 1)
+            panel = AsyncMock()
+            panel.tap.side_effect = TimeoutError()
+            with self.assertRaises(TapError) as error:
+                await seq.play((None, None, panel), {})
+            self.assertIs(error.exception.details["dispatched"], None if visible else False)
+            self.assertEqual(panel.tap.await_count, int(visible))
+
+    def test_screen_tap_bounds_and_scenario(self):
+        for values in (["1"], ["1", "2"], ["-1", "0"], ["nan", "0"], ["0", "inf"],
+                       ["0", "0", "--selector", "#x"], ["0", "0", "--count", "2"]):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                cli("run", "--tap-screen", *values)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "scenario.json"
+            for value in (None, [True, 1], [.2], [1, 2], "0 1"):
+                path.write_text(json.dumps({"steps": [{"tap-screen": value}]}))
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    cli("run", "--scenario", str(path))
+            path.write_text('{"steps":[{"tap-screen":[0.896,0.571],"name":"Done"}]}')
+            self.assertEqual(cli("run", "--scenario", str(path)).steps,
+                             cli("run", "--tap-screen", ".896", ".571", "--name", "Done").steps)
+
     async def test_doctor_only_checks_the_requested_tab_and_never_opens_it(self):
         import iphone
         inspector = AsyncMock()

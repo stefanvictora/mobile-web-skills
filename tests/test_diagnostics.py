@@ -18,7 +18,9 @@ from diagnostics import START, STOP, READ, RELEASE, analyze
 from screen_record import record, VideoCapture
 from selector_tap import COLORS, TapError
 from test_video_review import video_packets
-from visual_tracking import motion, screen_box, VerticalTemplate
+from video_review import review_file
+from visual_tracking import motion, screen_box, VerticalTemplate, visual_motion
+from keyboard_transition import keyboard_transitions
 
 
 def timeline():
@@ -32,6 +34,53 @@ def timeline():
 
 
 class DiagnosticsTests(unittest.TestCase):
+    def test_tracker_recovers_across_large_gap_without_inventing_a_jump(self):
+        image = Image.new("L", (80, 650), 255)
+        ImageDraw.Draw(image).text((3, 10), "Title", fill=0, font_size=20)
+        template = VerticalTemplate(image, 10, 28)
+        moved = Image.new("L", image.size, 255)
+        self.assertIsNone(template.match(moved, 400)[0])
+        moved.paste(image.crop((0, 10, 80, 38)), (0, 410))
+        y, _, confidence = template.match(moved, 0)
+        self.assertEqual(y, 400)
+        self.assertGreater(confidence, 0)
+        moved.paste(image.crop((0, 10, 80, 38)), (0, 10))
+        self.assertIsNone(template.match(moved)[0])
+        self.assertEqual(template.match(moved, 398)[0], 400)
+        points = [{"ms": t*20, "dy": y} for t, y in enumerate((0, 10, None, None, None, 395, 400))]
+        result = visual_motion(points, 0, 120)
+        self.assertIsNone(result["movementPx"])
+        self.assertEqual([s["largestJumpPx"] for s in result["segments"]], [10, 5])
+
+    def test_keyboard_summary_pairs_open_and_close_and_keeps_video_independent(self):
+        data = timeline()
+        data["events"] = [{"type": "focus", "ms": 10, "target": "input"},
+                          {"type": "blur", "ms": 200, "target": "input"}]
+        points = []
+        for frame in data["frames"]:
+            t = frame["ms"]
+            frame["visual"]["height"] = 400 if 30 <= t < 240 else 700
+            frame["elements"][0]["y"] = 310 if t < 30 else 10 if t < 260 else 315 if t < 270 else 309
+            points.append({"ms": t, "dy": 0 if t < 40 or t >= 290 else -295})
+        data["tracking"] = {"summary": {"selector": "#title"}, "points": points}
+        opened, closed = keyboard_transitions(data)
+        self.assertEqual(opened["type"], "opening")
+        self.assertEqual(closed["viewportRestoredMs"], 40)
+        element = closed["elements"]["#title"]
+        self.assertEqual(element["dom"]["motionStartMs"], 60)
+        self.assertEqual(element["dom"]["settlingMs"], 70)
+        self.assertEqual(element["dom"]["largestStepPx"], 305)
+        self.assertEqual(element["dom"]["reversals"], 1)
+        self.assertEqual(element["dom"]["finalPositionErrorPx"], 1)
+        self.assertEqual(element["visual"]["settlingMs"], 90)
+        self.assertEqual(element["visual"]["finalPositionErrorPx"], 0)
+        data["events"].pop(0)
+        single, = keyboard_transitions(data)
+        self.assertIsNone(single["viewportRestoredMs"])
+        self.assertIsNone(single["elements"]["#title"]["dom"]["finalPositionErrorPx"])
+        data["frames"][-1]["visual"]["scale"] = 2
+        self.assertFalse(keyboard_transitions(data))
+
     def test_options_are_session_wide_and_require_video(self):
         for action in ("run", "trace", "record"):
             argv = [action, "https://example.test", "--tap", "#a", "--watch-caret",
@@ -91,6 +140,20 @@ class DiagnosticsTests(unittest.TestCase):
             self.assertEqual(report["after"]["metrics"]["video y #title"]["jumps"], 1)
             with av.open(report["video"]) as video:
                 self.assertEqual(len(list(video.decode(video=0))), 15)
+            data["events"] = [{"type": "blur", "target": "input#editor", "ms": 50}]
+            for f in data["frames"]:
+                f["visual"]["height"] = 400 if f["ms"] < 100 else 700
+            step = {"type": "tap-screen", "name": "Dismiss", "startSeconds": .04, "endSeconds": .09,
+                    "dispatched": True, "point": [.896, .571]}
+            (root / "timeline.json").write_text(json.dumps({"diagnostics": data, "gestures": [step],
+                                                           "summary": {"durationSeconds": .55}}))
+            comparison = compare(root, root)
+            self.assertEqual(comparison["before"]["touchSeconds"], .04)
+            self.assertIn("unconfirmed", comparison["before"]["alignment"])
+            review = review_file(root, root / "detail", None, None, step="Dismiss")
+            self.assertEqual(review["keyboardTransitions"][0]["viewportSettledMs"], 50)
+            later = review_file(root, root / "later", .3, None)
+            self.assertNotIn("keyboardTransitions", later)
 
     def test_missing_and_ambiguous_evidence_is_not_a_jump(self):
         strip = Image.new("L", (20, 100), 0)

@@ -7,7 +7,7 @@ from PIL import Image, ImageDraw, ImageOps
 
 from diagnostics import first_touch
 from video_review import output_bundle
-from visual_tracking import motion
+from visual_tracking import motion, visual_motion
 
 
 def load_recording(directory):
@@ -19,7 +19,11 @@ def load_recording(directory):
         touch = next((g["startSeconds"] for g in timeline.get("gestures", [])
                       if g.get("receipt", {}).get("trusted") and g["receipt"].get("hitTarget")), None)
     if touch is None:
-        raise ValueError(f"No confirmed touch in {directory}. Record a tap or use --diagnostics for manual touches.")
+        source = "screen tap dispatch (unconfirmed)"
+        touch = next((g["startSeconds"] for g in timeline.get("gestures", [])
+                      if g["type"] == "tap-screen" and g.get("dispatched")), None)
+    if touch is None:
+        raise ValueError(f"No touch in {directory}. Record a tap or use --diagnostics for manual touches.")
     duration = timeline["summary"]["durationSeconds"]
     if not 0 <= touch < duration:
         raise ValueError(f"Touch outside video in {directory}.")
@@ -38,10 +42,11 @@ def metrics(timeline, touch, duration):
             series.setdefault("visualViewport." + key, []).append({"ms": at, "dy": frame["visual"].get(key)})
         for element in frame["elements"]:
             series.setdefault("DOM y " + element["selector"], []).append({"ms": at, "dy": element.get("y")})
+    result = {name: motion(points, start, end) for name, points in series.items()}
     if "tracking" in data:
         track = data["tracking"]
-        series["video y " + track["summary"]["selector"]] = track["points"]
-    return {name: motion(points, start, end) for name, points in series.items()}
+        result["video y " + track["summary"]["selector"]] = visual_motion(track["points"], start, end)
+    return result
 
 
 def render(paths, offsets, duration, destination):

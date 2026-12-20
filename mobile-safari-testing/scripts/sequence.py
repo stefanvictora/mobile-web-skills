@@ -91,6 +91,8 @@ class Sequence:
             step = self.args.steps[self.index - 1]
             if step.name:
                 error.details["name"] = step.name
+            if step.point is not None:
+                error.details["point"] = list(step.point)
             error.details.update(step=self.index, type=step.kind, selector=step.selector, direction=step.direction,
                                  attemptSeconds=self.attempt, startSeconds=self.start, endSeconds=self.end)
         return error
@@ -111,7 +113,7 @@ class Sequence:
             prepared = {}
             if getattr(self.args, "fast", False):
                 for self.index, step in enumerate(self.args.steps, 1):
-                    if not step.touch:
+                    if not step.touch or step.kind == "tap-screen":
                         continue
                     self.attempt = self.clock()
                     try:
@@ -146,6 +148,15 @@ class Sequence:
             self.results.append({**result, "type": step.kind, "startSeconds": self.start, "endSeconds": self.end})
 
     async def perform(self, step, services):
+        if step.kind == "tap-screen":
+            # Recheck the exact tab immediately before input, including in --fast mode.
+            if not (await self.measure())["visible"]:
+                raise TapError("tab_changed", "Bring the exact test URL to the foreground.")
+            point = list(step.point)
+            self.begin()
+            await services[2].tap(*point)
+            self.finish()
+            return {"input": "native-panel-tap", "point": point, "panelPaths": [point * 2], "dispatched": True}
         if step.kind == "inspect":
             self.begin()
             report = await inspect_controls(self.evaluate, self.args.url, step.selector, step.limit)
