@@ -2,6 +2,7 @@
 
 import asyncio
 import sys
+from contextlib import nullcontext
 from fractions import Fraction
 
 import av
@@ -110,7 +111,7 @@ def write_mp4(path, capture, rotation, end_seconds):
         movie.mux(previous)
 
 
-async def record(args, udid, ios, measure, evaluate_phase):
+async def record(args, udid, ios, measure, evaluate_phase, shared_rsd=None):
     dest = args.out.resolve()
     clock = asyncio.get_running_loop().time
     capture = VideoCapture()
@@ -159,7 +160,9 @@ async def record(args, udid, ios, measure, evaluate_phase):
 
     async def collect():
         nonlocal rotation, stopped_at, calibration, data
-        async with UserspaceRsdTunnel(serial=udid, remotepairing_fallback=False) as rsd:
+        connection = (nullcontext(shared_rsd) if shared_rsd is not None
+                      else UserspaceRsdTunnel(serial=udid, remotepairing_fallback=False))
+        async with connection as rsd:
             async with DeviceInfoService(rsd) as info, DisplayService(rsd) as service:
                 display = select_display(await info.get_display_info())
                 rotation = display_rotation(display)
@@ -221,6 +224,11 @@ async def record(args, udid, ios, measure, evaluate_phase):
             if data is not None:
                 from diagnostics import analyze
                 summary.update(await asyncio.to_thread(analyze, data, work, dest, calibration))
+            if getattr(args, "watch", None):
+                from visual_tracking import motion, watched_series
+                frames = data.get("frames", []) if data is not None else samples
+                end_ms = data.get("durationMs", 0) if data is not None else end * 1000
+                summary["watched"] = {css: motion(points, 0, end_ms) for css, points in watched_series(frames).items()}
             if getattr(args, "scenario_name", None):
                 summary["scenario"] = args.scenario_name
             shots = [g["screenshot"] | {"name": g["name"]} for g in gestures if "screenshot" in g]

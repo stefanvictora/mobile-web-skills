@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
 const script = readFileSync(new URL('../mobile-safari-testing/scripts/diagnostics.js', import.meta.url), 'utf8');
+const watch = readFileSync(new URL('../mobile-safari-testing/scripts/watch.js', import.meta.url), 'utf8');
 
 function page() {
   let top = 0, pending, now = 0;
@@ -30,7 +31,8 @@ function page() {
     offsetTop: 1, pageLeft: 0, pageTop: 3, scale: 1});
   const window = Object.assign(new EventTarget(), {visualViewport, innerHeight: 650, scrollY: 2,
     scroll() {}, scrollBy() {}, scrollTo() { return 7; }});
-  const start = runInNewContext('(' + script + ')', {window, Element, HTMLElement, document,
+  const start = runInNewContext(watch + '\n(' + script + ')', {window, Element, HTMLElement, document,
+    getComputedStyle: node => ({display: 'block', visibility: 'visible', opacity: '1', ...node.css}),
     location: {href: 'test'}, performance: {now: () => now}, AbortController,
     setTimeout: () => 1, clearTimeout() {}, requestAnimationFrame: cb => { pending = cb; return 1; },
     cancelAnimationFrame: () => { pending = null; }});
@@ -67,6 +69,32 @@ test('frames, JS calls, viewport events and caret share a clock and hooks are re
     'JS element.scrollTo', 'JS element.scrollTop', 'JS window.scrollTo',
     'JS element.scrollIntoView', 'visualViewport.resize']);
   assert.deepEqual(data.unsupported, []);
+});
+
+test('watched elements include ancestor opacity, layout and viewport visibility', () => {
+  const {start, window, el, frame} = page();
+  el.parentElement = {css: {opacity: '.4'}};
+  el.css = {opacity: '.5'};
+  start('test', 'probe', ['#editor'], false, false);
+  frame(1);
+  el.parentElement.css.opacity = '0';
+  frame(2);
+  el.parentElement.css = {display: 'none'};
+  frame(3);
+  el.parentElement.css = {};
+  el.css.visibility = 'hidden';
+  frame(4);
+  el.css.visibility = 'visible';
+  window.visualViewport.offsetTop = 42;
+  frame(5);
+  window.probe.stop();
+  const rows = JSON.parse(window.probe.read(0)).frames.map(f => f.elements[0]);
+  window.probe.release();
+  assert.equal(rows[0].opacity, .5);
+  assert.equal(rows[0].effectiveOpacity, .2);
+  assert.equal(rows[1].effectiveOpacity, 0);
+  assert.equal(rows[3].visibility, 'hidden');
+  assert.deepEqual(rows.map(row => row.effectiveVisible), [true, false, false, false, false]);
 });
 
 test('focus metadata distinguishes editable targets without logging their values', () => {

@@ -1,12 +1,7 @@
 function measure(expectedURL, selectors) {
   if (location.href !== expectedURL) throw new Error('The test tab changed URL.');
   const viewport = window.visualViewport;
-  const elements = selectors.map(selector => {
-    const node = document.querySelector(selector);
-    if (!node) return { selector, found: false };
-    const { x, y, width, height } = node.getBoundingClientRect();
-    return { selector, found: true, focused: node === document.activeElement, x, y, width, height };
-  });
+  const elements = watchedElements(selectors);
   return {
     timestamp: new Date().toISOString(),
     visible: document.visibilityState === 'visible',

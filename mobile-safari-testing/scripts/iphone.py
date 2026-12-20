@@ -27,11 +27,12 @@ from pymobiledevice3.usbmux import list_devices
 from selector_tap import TapError, selector_gesture
 from sequence import inspect_controls, run_plan, run_steps
 from commands import arguments
+from diagnostics import watch_script
 from native_keys import FOCUS
 from swipe import PATHS as SWIPE_PATHS, observe_after, swipe
 
 
-MEASURE = Path(__file__).with_name("measure.js").read_text(encoding="utf-8")
+MEASURE = watch_script("measure.js")
 FIELD = """(url, selector, action) => {
     if (location.href !== url || document.visibilityState !== 'visible')
         throw Error('Bring the test URL to the foreground in Safari.');
@@ -267,13 +268,62 @@ async def device_report(inspector, ios, developer, url):
                              "recording": native}}
 
 
+def command_timeout(options):
+    steps = getattr(options, "steps", ())
+    extra = sum(10 + s.duration + s.count * (s.interval + s.hold) + .2 * len(s.value or "") for s in steps)
+    return (80 + extra + 40 * sum(s.kind == "screenshot" for s in steps)) * getattr(options, "repeat", 1)
+
+
+def validate_device(args, developer):
+    native = (any(s.native for s in getattr(args, "steps", ())) or args.action in ("record", "tap", "swipe", "pinch")
+              or (getattr(args, "out", None) and getattr(args, "image", "device") == "device")
+              or getattr(args, "screenshots", None))
+    if native and not developer:
+        raise ValueError("Developer Mode is off. Enable it for native input or full device PNGs. "
+                         "Use --image page for a WebKit-only PNG.")
+    return bool(native)
+
+
+async def session(url, udid, ios, developer, target, resources):
+    """Use stdin for a single client. Never replay a command after a disconnect."""
+    print(json.dumps({"ready": True, "url": url, "ios": ios}), flush=True)
+    tunnel = None
+    completed = 0
+    while line := await asyncio.to_thread(sys.stdin.readline):
+        if not line.strip():
+            continue
+        argv = json.loads(line)
+        if argv == []:
+            break
+        if not isinstance(argv, list) or not all(isinstance(s, str) for s in argv):
+            raise ValueError("Expected a JSON array of command arguments.")
+        if argv[0] not in ("run", "trace", "record", "viewport", "inspect", "reload"):
+            raise ValueError("Use run, trace, record, viewport, inspect or reload in a session.")
+        try:
+            request = arguments([argv[0], url, *argv[1:]])
+        except SystemExit as exc:
+            raise ValueError("Invalid session arguments.") from exc
+        async with asyncio.timeout(command_timeout(request)):
+            if getattr(request, "check", False):
+                report = await run(request)
+            else:
+                native = validate_device(request, developer)
+                if native and tunnel is None:
+                    tunnel = await resources.enter_async_context(
+                        UserspaceRsdTunnel(serial=udid, remotepairing_fallback=False))
+                report = await on_tab(request, udid, ios, target, resources, tunnel if native else None)
+        completed += 1
+        print(json.dumps({"command": completed, "result": report}), flush=True)
+    return {"completedCommands": completed}
+
+
 async def run(args):
     if getattr(args, "check", False):
         return {"valid": True, "scenario": args.scenario_name, "watch": args.watch,
                 "steps": [{"type": s.kind, "name": s.name} for s in args.steps]}
     if args.action == "compare":
         from comparison import compare
-        return compare(args.before, args.after, args.out)
+        return compare(args.before, args.after, args.out, args.align, args.occurrence)
     if args.action == "review":
         from video_review import review_file
         return review_file(args.video, args.out, args.start, args.seconds, step=args.step, show_touches=args.show_touches)
@@ -283,102 +333,102 @@ async def run(args):
     udid = devices[0].serial
     async with await create_using_usbmux(serial=udid, connection_type="USB", pair_timeout=12) as device:
         developer = await device.get_developer_mode_status()
-        needs_native = any(s.native for s in getattr(args, "steps", ())) or args.action in ("record", "tap", "swipe", "pinch") or (
-            getattr(args, "out", None) and getattr(args, "image", "device") == "device")
-        if (needs_native or getattr(args, "screenshots", None)) and not developer:
-            raise ValueError("Developer Mode is off. Enable it for native input or full device PNGs. "
-                             "Use --image page for a WebKit-only PNG.")
+        validate_device(args, developer)
         async with closing_service(WebinspectorService(device)) as inspector:
             await inspector.connect()
             if args.action == "doctor":
                 return await device_report(inspector, device.product_version, developer, args.url)
             item = await get_tab(inspector, args.url, args.action in ("open", "keyboard"))
             async with attached(inspector, item) as target, AsyncExitStack() as resources:
-                if args.action == "reload":
-                    await reload_tab(target, args.url)
-                selectors = list(getattr(args, "watch", []))
-                if args.action == "keyboard":
-                    selectors = list(dict.fromkeys([args.field, *selectors]))
-                measurement = expression(MEASURE, args.url, selectors)
-                result = {"url": args.url, "ios": device.product_version}
+                if args.action == "session":
+                    return await session(args.url, udid, device.product_version, developer, target, resources)
+                return await on_tab(args, udid, device.product_version, target, resources)
 
-                async def evaluate_phase(script, *values):
-                    return await evaluate(target, expression(script, *values), gesture=script == FOCUS and values[-1] == "start")
 
-                async def measure():
-                    return await evaluate(target, measurement)
+async def on_tab(args, udid, ios, target, resources, shared_rsd=None):
+    if args.action == "reload":
+        await reload_tab(target, args.url)
+    selectors = list(getattr(args, "watch", []))
+    if args.action == "keyboard":
+        selectors = list(dict.fromkeys([args.field, *selectors]))
+    measurement = expression(MEASURE, args.url, selectors)
+    result = {"url": args.url, "ios": ios}
 
-                # Lazily connect once for standalone captures or screenshot-only scenarios.
-                # Native gestures already have a capture service for calibration.
-                screen = None
+    async def evaluate_phase(script, *values):
+        return await evaluate(target, expression(script, *values), gesture=script == FOCUS and values[-1] == "start")
 
-                async def screenshot(path, metrics, existing=None):
-                    nonlocal screen
-                    if existing is None and screen is None and int(device.product_version.split(".")[0]) >= 17:
-                        rsd = await resources.enter_async_context(
-                            UserspaceRsdTunnel(serial=udid, remotepairing_fallback=False))
-                        screen = await resources.enter_async_context(ScreenCaptureService(rsd))
-                    return await capture(target, udid, args.url, metrics, path, "device",
-                                         getattr(args, "field", None), screen=existing or screen)
+    async def measure():
+        return await evaluate(target, measurement)
 
-                if args.action == "inspect":
-                    report = await inspect_controls(evaluate_phase, args.url, args.selector, args.limit)
-                    return {**result, **report}
+    # Lazily connect once for standalone captures or screenshot-only scenarios.
+    # Native gestures already have a capture service for calibration.
+    screen = None
 
-                if args.action in ("swipe", "pinch"):
-                    if args.action == "pinch" or args.selector is not None:
-                        gesture = await selector_gesture(udid, args.url, args.selector, evaluate_phase,
-                                                         direction=args.direction, duration=args.duration, measure=measure,
-                                                         factor=getattr(args, "factor", None), axis=getattr(args, "axis", None))
-                        return {**result, **await observe_after(gesture, measure)}
-                    points = args.points or SWIPE_PATHS[args.direction]
-                    return {**result, **await swipe(udid, points, args.duration, measure)}
-                metrics = await measure()
-                if not metrics["visible"]:
-                    raise ValueError("Bring the test tab to the foreground in Safari.")
-                if args.action in ("wait", "type", "key"):
-                    return {**result, **await run_steps(args, udid, measure, evaluate_phase)}
-                if args.action in ("trace", "run", "record"):
-                    plan = await run_plan(args, udid, device.product_version, measure, evaluate_phase,
-                                          lambda: reload_tab(target, args.url), screenshot)
-                    return {**result, **plan}
-                if getattr(args, "steps", None):
-                    step = args.steps[0]
-                    return {**result, **await selector_gesture(udid, args.url, step.selector, evaluate_phase,
-                                                              step=step, measure=measure, direction=step.direction,
-                                                              duration=step.duration, axis=step.axis)}
-                if args.action == "tap":
-                    await native(udid, "core-device", "hid", "tap", str(args.x), str(args.y))
-                    return {**result, "input": "native-panel-tap", "point": [args.x, args.y]}
-                if args.action == "keyboard":
-                    await evaluate(target, expression(FIELD, args.url, args.field, "prepare"))
-                    await asyncio.sleep(0.8)
-                    before = await measure()
-                    if not await evaluate(target, expression(FIELD, args.url, args.field, "focus"), True):
-                        raise ValueError("Safari did not focus the field.")
-                    await asyncio.sleep(1.2)
-                    metrics = await measure()
-                    delta = metrics["visual"]["height"] - before["visual"]["height"]
-                    result.update(input="webkit-focus", before=before, visualHeightDelta=delta,
-                                  viewportShrank=delta < 0)
-                    if not metrics["visible"] or not metrics["elements"][0]["focused"]:
-                        raise ValueError("The target field lost focus before measurement.")
-                result["viewport"] = metrics
-                if getattr(args, "out", None):
-                    if args.image == "device":
-                        result["screenshot"] = await screenshot(args.out, metrics)
-                    else:
-                        result["screenshot"] = await capture(target, udid, args.url, metrics, args.out,
-                                                             args.image, getattr(args, "field", None))
-                return result
+    async def screenshot(path, metrics, existing=None):
+        nonlocal screen
+        if existing is None and screen is None and int(ios.split(".")[0]) >= 17:
+            rsd = shared_rsd or await resources.enter_async_context(
+                UserspaceRsdTunnel(serial=udid, remotepairing_fallback=False))
+            screen = await resources.enter_async_context(ScreenCaptureService(rsd))
+        return await capture(target, udid, args.url, metrics, path, "device",
+                             getattr(args, "field", None), screen=existing or screen)
+
+    if args.action == "inspect":
+        report = await inspect_controls(evaluate_phase, args.url, args.selector, args.limit)
+        return {**result, **report}
+
+    if args.action in ("swipe", "pinch"):
+        if args.action == "pinch" or args.selector is not None:
+            gesture = await selector_gesture(udid, args.url, args.selector, evaluate_phase,
+                                             direction=args.direction, duration=args.duration, measure=measure,
+                                             factor=getattr(args, "factor", None), axis=getattr(args, "axis", None))
+            return {**result, **await observe_after(gesture, measure)}
+        points = args.points or SWIPE_PATHS[args.direction]
+        return {**result, **await swipe(udid, points, args.duration, measure)}
+    metrics = await measure()
+    if not metrics["visible"]:
+        raise ValueError("Bring the test tab to the foreground in Safari.")
+    if args.action in ("wait", "type", "key"):
+        return {**result, **await run_steps(args, udid, measure, evaluate_phase)}
+    if args.action in ("trace", "run", "record"):
+        plan = await run_plan(args, udid, ios, measure, evaluate_phase,
+                              lambda: reload_tab(target, args.url), screenshot, shared_rsd)
+        return {**result, **plan}
+    if getattr(args, "steps", None):
+        step = args.steps[0]
+        return {**result, **await selector_gesture(udid, args.url, step.selector, evaluate_phase,
+                                                  step=step, measure=measure, direction=step.direction,
+                                                  duration=step.duration, axis=step.axis)}
+    if args.action == "tap":
+        await native(udid, "core-device", "hid", "tap", str(args.x), str(args.y))
+        return {**result, "input": "native-panel-tap", "point": [args.x, args.y]}
+    if args.action == "keyboard":
+        await evaluate(target, expression(FIELD, args.url, args.field, "prepare"))
+        await asyncio.sleep(0.8)
+        before = await measure()
+        if not await evaluate(target, expression(FIELD, args.url, args.field, "focus"), True):
+            raise ValueError("Safari did not focus the field.")
+        await asyncio.sleep(1.2)
+        metrics = await measure()
+        delta = metrics["visual"]["height"] - before["visual"]["height"]
+        result.update(input="webkit-focus", before=before, visualHeightDelta=delta,
+                      viewportShrank=delta < 0)
+        if not metrics["visible"] or not metrics["elements"][0]["focused"]:
+            raise ValueError("The target field lost focus before measurement.")
+    result["viewport"] = metrics
+    if getattr(args, "out", None):
+        if args.image == "device":
+            result["screenshot"] = await screenshot(args.out, metrics)
+        else:
+            result["screenshot"] = await capture(target, udid, args.url, metrics, args.out,
+                                                 args.image, getattr(args, "field", None))
+    return result
 
 
 if __name__ == "__main__":
     try:
         options = arguments()
-        extra = sum(10 + s.duration + s.count * (s.interval + s.hold) + .2 * len(s.value or "")
-                    for s in getattr(options, "steps", ()))
-        timeout = (80 + extra + 40 * sum(s.kind == "screenshot" for s in getattr(options, "steps", ()))) * getattr(options, "repeat", 1)
+        timeout = None if options.action == "session" else command_timeout(options)
         print(json.dumps(asyncio.run(asyncio.wait_for(run(options), timeout=timeout)), ensure_ascii=True))
     except TapError as error:
         print(json.dumps(error.details, ensure_ascii=True), file=sys.stderr)

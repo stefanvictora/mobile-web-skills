@@ -67,11 +67,7 @@ function diagnostics(url, key, selectors, stacks, watchCaret) {
     if (frames.length >= 3600) droppedFrames++;
     else {
       const frame = {ms: ms(), innerHeight: window.innerHeight, clientHeight: document.documentElement.clientHeight,
-        visual: visual(), scrollY: window.scrollY, elements: selectors.map(selector => {
-          const el = document.querySelector(selector);
-          return el ? {selector, found: true, nodeId: id(el), focused: el === document.activeElement,
-            scrollTop: el.scrollTop, ...box(el.getBoundingClientRect())} : {selector, found: false};
-        })};
+        visual: visual(), scrollY: window.scrollY, elements: watchedElements(selectors, id)};
       if (watchCaret) {
         try { frame.caret = caret(frame.elements); }
         catch { frame.caret = {source: 'unavailable', rect: null}; }

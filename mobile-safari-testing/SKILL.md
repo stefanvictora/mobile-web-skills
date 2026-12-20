@@ -63,6 +63,8 @@ Invoke-IPhone run $url --fast --tap '#plus' --then --wait .06 --then --tap '#min
 
 `--viewport LABEL` captures the current layout and all session-wide `--watch` targets at that step. `--inspect html` lists controls across the document. Both work without native input. Read `steps` in the response or `gestures` in a recording timeline. Focus can precede keyboard animation, so choose the measurement point for the effect under test.
 
+For a watched element, check `display`, `visibility`, its own `opacity` and `effectiveOpacity` (multiplied through ancestors). `effectiveVisible` requires a rendered box, nonzero opacity and overlap with the visual viewport. CSS and geometry cannot establish whether another layer, clipping or a native control covers those pixels. Verify uncertain cases in the video.
+
 Use the default mode when a step reveals or moves the next target. Use `--fast` only for targets already visible together. It calibrates selector gestures before the first input and rechecks the target at dispatch. A change can abort the plan. Host and device overhead affect timing. Subtract the previous `endSeconds` from the next `startSeconds` for the actual host gap.
 
 For replay, save a JSON object with a nonempty `steps` array to `scenario.json`. Add a scenario `name` and a list of selectors to `watch` as needed. Keep the URL and output paths on the command line so the file works across builds. Each step uses flag names without the leading dashes and numbers for timing and counts. Use unique step names to find transitions in recordings and failures. Additional `--watch` flags extend the file's watch list.
@@ -95,6 +97,22 @@ Without video, `--screenshots NEW_DIR` captures the full device at each checkpoi
 The first run uses the current page. Further runs reload it unless you pass `--keep-state`. Reloading preserves persisted app and server data. Repeat only scenarios safe to replay. Multiple recordings use separate `run-001`, `run-002` directories. Check `passed`, `failed` and `runs`. A failure exits nonzero and prints JSON to stderr. Unknown dispatch or a setup failure can end the series early. Inspect `step`, `completedSteps`, `dispatched` and the last observed `state` before retrying.
 
 `trace` is shorthand for `run --events`. It includes up to 1,000 page events, with milliseconds from trace start and a dropped count. Look for pointer cancellation, input, focus, scroll, viewport changes, mutations and JavaScript errors. By default it observes .4 seconds after the final step without video and 3 seconds with video. Adjust with `--seconds`. A navigation may discard the page log. Tracing includes activity during calibration.
+
+## Reuse a connection
+
+For repeated runs of one scenario, use `--repeat`. For different tests on the same visible tab, use `session $url` to keep Python, USB and Web Inspector connected. The first native command opens a tunnel shared by subsequent native commands. No background server is needed.
+
+Send one JSON array per line on stdin. Omit the fixed URL and use strings for every argument, including numbers. This PowerShell example runs a short batch.
+
+```powershell
+@(
+  '["viewport","--watch","#plus"]'
+  '["run","--tap","#editor","--then","--focused","#editor"]'
+  '["record","--tap","#done","--watch","#plus","--diagnostics","--out","artifacts/dismiss"]'
+) | uv run --python 3.14 --script $cli session $url
+```
+
+For interactive use, run the launcher with `session $url`, wait for `ready`, then send `run`, `trace`, `record`, `viewport`, `inspect` or `reload` commands. Each response has a command number and `result`. State carries over between commands. Use `["reload"]` explicitly when needed. EOF, `[]` or the first failed command closes the session. Recheck the page before retrying interrupted input.
 
 ## Read screenshots
 
@@ -213,7 +231,16 @@ Check `summary.keyboardTransitions` or run `review DIR --out NEW_DIR` on a diagn
 
 ### Compare recordings
 
-Repeat the same steps on the changed page, writing to `artifacts/after`. Offline `compare` prints metrics for the shared time window after the first trusted touch. For ordinary recordings it uses the host dispatch time of the first confirmed gesture. Add `--out NEW_DIR` to save `comparison.json` and a side-by-side 30 fps `comparison.mp4`. Metrics use the original samples. Movement is peak-to-peak, a jump is a step of at least 8 CSS pixels between consecutive valid observations, and settling requires the final position to stay within 2 pixels for at least 150 ms. Missing matches interrupt consecutive measurements. Use the same sampling mode in both runs.
+Start with `summary.watched[selector]` for the whole clip. `movementPx` measures the full DOM range. `visibleMovementPx` is the largest vertical range within any continuous visible stretch. `visibleJumps` counts jumps only between consecutive visible samples. Hidden or missing samples break a stretch, as does a node replacement detected by diagnostics. Fewer than two consecutive visible samples give null. Use `--diagnostics` to catch short visibility changes.
+
+```powershell
+Invoke-IPhone compare artifacts/before artifacts/after --out artifacts/comparison
+Invoke-IPhone compare artifacts/before artifacts/after --align focus-transfer --occurrence 2 --out artifacts/second-switch
+```
+
+Read `comparison` in the JSON or open `comparison.md` for paired values and deltas (after minus before). Use `--align touch` (default), `focus` (text focus entry) or `focus-transfer` (direct switch between text fields). `--occurrence` starts at 1. Focus analysis requires diagnostics. With `--out`, paired PNGs show the frame held at each clip's own estimated event time. The CLI pairs events of the same kind by occurrence across the full clips. Verify that both runs followed the same sequence.
+
+Offline `compare` measures the common duration from the chosen event, using the original samples. Ordinary recordings use host dispatch times for touches. `--out NEW_DIR` also saves `comparison.json` and a side-by-side 30 fps `comparison.mp4`. Movement is peak-to-peak, a jump is a step of at least 8 CSS pixels between consecutive valid observations, and settling requires the final position to stay within 2 pixels for at least 150 ms. Missing matches interrupt consecutive measurements. Use the same sampling mode in both runs.
 
 ## Record a swipe or pinch
 

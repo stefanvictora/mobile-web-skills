@@ -7,7 +7,13 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-START = Path(__file__).with_suffix(".js").read_text(encoding="utf-8")
+def watch_script(name):
+    helper = Path(__file__).with_name("watch.js").read_text(encoding="utf-8")
+    script = Path(__file__).with_name(name).read_text(encoding="utf-8")
+    return f"(() => {{ {helper}\nreturn ({script}); }})()"
+
+
+START = watch_script("diagnostics.js")
 STOP = "key => window[key]?.stop?.() ?? 0"
 READ = "(key, offset) => window[key].read(offset)"
 RELEASE = "key => window[key]?.release?.() ?? false"
@@ -50,12 +56,19 @@ class Diagnostics:
                 await asyncio.wait_for(self.evaluate(RELEASE, self.key), 2)
 
 
-def first_touch(data):
+def touch_times(data):
+    touches = []
     for event in data.get("events", []):
         if event.get("trusted") and (event["type"] == "touchstart" or
                                      event["type"] == "pointerdown" and event.get("pointer") == "touch"):
-            return data["startSeconds"] + event["ms"] / 1000
-    return None
+            touches.append(event)
+    # A single finger normally emits both events. Use one event family per clip.
+    kind = "pointerdown" if any(e["type"] == "pointerdown" for e in touches) else "touchstart"
+    return [data["startSeconds"] + e["ms"] / 1000 for e in touches if e["type"] == kind]
+
+
+def first_touch(data):
+    return next(iter(touch_times(data)), None)
 
 
 def visual_series(data):
@@ -78,6 +91,8 @@ def chart(data, path):
     for i, element in enumerate(frames[0]["elements"]):
         for field in ("y", "scrollTop"):
             series.append((element["selector"] + " " + field, [f["elements"][i].get(field) for f in frames]))
+        if "effectiveVisible" in element:
+            series.append((element["selector"] + " visible", [int(f["elements"][i]["effectiveVisible"]) for f in frames]))
     if "caret" in frames[0]:
         series.append(("caret y", [(f["caret"].get("rect") or {}).get("y") for f in frames]))
     frame_times = [f["ms"] for f in frames]
@@ -92,7 +107,7 @@ def chart(data, path):
     draw = ImageDraw.Draw(image)
     font = ImageFont.load_default(size=15)
     ink = "#182841"
-    draw.text((20, 12), "Safari viewport   /   ms from diagnostics start   /   independent ranges in CSS px (except scale)",
+    draw.text((20, 12), "Safari viewport   /   ms from diagnostics start   /   CSS px unless scale or visibility (0 or 1)",
               font=ImageFont.load_default(size=19), fill=ink)
     def x(ms):
         return left + round(ms * (right - left) / max(1, data["durationMs"]))

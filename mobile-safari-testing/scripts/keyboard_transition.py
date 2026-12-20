@@ -1,7 +1,7 @@
 """Summarize likely keyboard transitions using the existing browser and video clocks."""
 
 from diagnostics import visual_series
-from visual_tracking import motion, window_points
+from visual_tracking import motion, watched_series, window_points
 
 
 def describe(points, start, end, baseline):
@@ -28,7 +28,8 @@ def describe(points, start, end, baseline):
     error = None
     if baseline is not None and final is not None and stats["settlingMs"] is not None:
         error = round(abs(final - baseline), 2)
-    return {"motionStartMs": round(moving - start, 1) if moving is not None else None,
+    visibility = {key: value for key, value in stats.items() if key.startswith("visible")}
+    return {**visibility, "motionStartMs": round(moving - start, 1) if moving is not None else None,
             "settlingMs": stats["settlingMs"], "movementPx": stats["movementPx"],
             "largestStepPx": stats["largestJumpPx"],
             "reversals": turns if stats["movementPx"] is not None and not stats["missing"] else None,
@@ -95,8 +96,7 @@ def keyboard_transitions(data):
     views = {"visualViewport": visual,
              "layoutViewport": [{"ms": f["ms"], "dy": f["clientHeight"]} for f in frames],
              "innerHeight": [{"ms": f["ms"], "dy": f["innerHeight"]} for f in frames]}
-    watched = {el["selector"]: {"dom": [{"ms": f["ms"], "dy": f["elements"][i].get("y")} for f in frames]}
-               for i, el in enumerate(frames[0]["elements"])}
+    watched = {selector: {"dom": points} for selector, points in watched_series(frames).items()}
     for selector, points in visual_series(data).items():
         watched.setdefault(selector, {})["visual"] = points
     transitions = []

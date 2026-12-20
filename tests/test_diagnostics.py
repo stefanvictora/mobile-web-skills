@@ -19,7 +19,7 @@ from screen_record import record, VideoCapture
 from selector_tap import COLORS, TapError
 from test_video_review import video_packets
 from video_review import review_file
-from visual_tracking import motion, screen_boxes, VerticalTemplate, visual_motion
+from visual_tracking import motion, screen_boxes, VerticalTemplate, visual_motion, watched_series
 from keyboard_transition import keyboard_transitions
 
 
@@ -34,6 +34,24 @@ def timeline():
 
 
 class DiagnosticsTests(unittest.TestCase):
+    def test_hidden_jump_and_element_replacement_do_not_count_as_visible_movement(self):
+        data = timeline()
+        data["events"] = [{"type": "blur", "target": "input", "ms": 10, "isTextInput": True}]
+        for frame in data["frames"]:
+            t = frame["ms"]
+            frame["visual"]["height"] = 369 if t < 100 else 699
+            frame["elements"] = [{"selector": "#plus", "y": 20 if t < 100 else 350,
+                                  "nodeId": 1, "effectiveVisible": not 80 <= t < 180}]
+        dom = keyboard_transitions(data)[0]["elements"]["#plus"]["dom"]
+        self.assertEqual((dom["movementPx"], dom["visibleMovementPx"], dom["visibleJumps"]), (330, 0, 0))
+        series = watched_series(data["frames"])["#plus"]
+        for p in series:
+            p["effectiveVisible"] = True
+            p["nodeId"] = 1 if p["ms"] < 100 else 2
+        series[-1]["dy"] += 16.5
+        result = motion(series, 0, 500)
+        self.assertEqual((result["visibleMovementPx"], result["visibleJumps"]), (16.5, 1))
+
     def test_dismissal_survives_same_tick_container_focus_and_separates_viewports(self):
         data = timeline()
         data["events"] = [
@@ -203,6 +221,8 @@ class DiagnosticsTests(unittest.TestCase):
             self.assertAlmostEqual(report["before"]["touchSeconds"], .05)
             self.assertEqual(report["after"]["metrics"]["video y #title"]["jumps"], 1)
             self.assertEqual(report["after"]["metrics"]["video y #nav"]["jumps"], 0)
+            self.assertTrue((root / "comparison" / "touch-001.png").is_file())
+            self.assertIsNone(report["before"]["focusTransfers"])
             with av.open(report["video"]) as video:
                 self.assertEqual(len(list(video.decode(video=0))), 15)
             data["events"] = [{"type": "blur", "target": "input#editor", "ms": 50}]
@@ -222,6 +242,43 @@ class DiagnosticsTests(unittest.TestCase):
             self.assertEqual(elements["#title"]["visual"]["movementPx"], 53)
             later = review_file(root, root / "later", .3, None)
             self.assertNotIn("keyboardTransitions", later)
+
+    def test_compare_matches_each_focus_transfer_on_its_own_clock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, delay in (("before", 0), ("after", 40)):
+                path = root / name
+                path.mkdir()
+                data = timeline()
+                data["events"] = []
+                for t in (50, 300):
+                    data["events"].extend([
+                        {"type": "blur", "target": "input#a", "targetId": 1, "ms": t+delay, "isTextInput": True},
+                        {"type": "focus", "target": "input#b", "targetId": 2, "ms": t+delay, "isTextInput": True}])
+                for f in data["frames"]:
+                    f["elements"][0].update(y=330 if f["ms"] >= 175 else 0,
+                                            effectiveVisible=name == "before" or f["ms"] < 160)
+                (path / "timeline.json").write_text(json.dumps({"summary": {"durationSeconds": .55}, "diagnostics": data}))
+                with av.open(str(path / "video.mp4"), "w") as movie:
+                    stream = movie.add_stream("libx264", rate=20)
+                    stream.width, stream.height = 96, 160
+                    for i in range(11):
+                        frame = av.VideoFrame.from_image(Image.new("RGB", (96, 160), "red" if i < 2 else "blue"))
+                        frame.pts = i
+                        movie.mux(stream.encode(frame))
+                    movie.mux(stream.encode(None))
+            report = compare(root / "before", root / "after", root / "result", "focus-transfer")
+            self.assertEqual(report["before"]["focusTransfers"], 2)
+            self.assertEqual(report["after"]["focusTransfers"], 2)
+            row = next(r for r in report["comparison"] if r["metric"] == "visibleMovementPx")
+            self.assertEqual((row["before"], row["after"], row["delta"]), (330, 0, -330))
+            self.assertIn("Visible movement (px) | 330 | 0 | -330", Path(report["table"]).read_text(encoding="utf-8"))
+            self.assertEqual(len(report["screenshots"]), 2)
+            with Image.open(root / "result" / "focus-transfer-001.png") as image:
+                self.assertGreater(image.getpixel((240, 450))[0], 200)
+                self.assertGreater(image.getpixel((720, 450))[2], 200)
+            with self.assertRaises(ValueError):
+                compare(root / "before", root / "after", align="focus-transfer", occurrence=3)
 
     def test_missing_and_ambiguous_evidence_is_not_a_jump(self):
         strip = Image.new("L", (20, 100), 0)

@@ -330,10 +330,17 @@ def arguments(argv=None):
     commands = parser.add_subparsers(dest="action", required=True)
     doctor = commands.add_parser("doctor", help="check USB, Web Inspector, Developer Mode and optionally a visible URL")
     doctor.add_argument("url", nargs="?", type=parse_url, help="check the foreground tab without opening a page")
-    compare = commands.add_parser("compare", help="align two recordings at the first trusted touch and compare vertical motion")
+    session = commands.add_parser("session", help="reuse a visible Safari tab for commands on stdin",
+        description="Send one JSON argument array per line, omitting the fixed URL. Supports run, trace, record, "
+                    "viewport, inspect and reload. Stops at EOF, [] or the first error.",
+        epilog='Example line: ["run", "--tap", "#editor", "--then", "--focused", "#editor"]')
+    session.add_argument("url", type=parse_url)
+    compare = commands.add_parser("compare", help="compare two recordings at a touch or focus change")
     compare.add_argument("before", type=Path)
     compare.add_argument("after", type=Path)
-    compare.add_argument("--out", type=Path, metavar="NEW_DIR", help="also save comparison.mp4 and comparison.json")
+    compare.add_argument("--align", choices=("touch", "focus", "focus-transfer"), default="touch")
+    compare.add_argument("--occurrence", type=int, default=1, help="one-based event number for alignment")
+    compare.add_argument("--out", type=Path, metavar="NEW_DIR", help="also save video, paired screenshots and JSON")
     review = commands.add_parser("review", help="inspect a recording directory or local MOV/MP4 offline",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description="Create frames.jpg and timeline.json offline. Recording directories highlight motion around inputs.\n"
@@ -465,6 +472,8 @@ def arguments(argv=None):
             cmd.add_argument("--duration", type=duration_seconds, metavar="SECONDS",
                              help="drag time in seconds (default: 0.3, maximum: 12)")
     args = parser.parse_args(argv)
+    if args.action == "compare" and args.occurrence < 1:
+        parser.error("--occurrence must be positive")
     if args.action == "inspect" and not 1 <= args.limit <= 500:
         parser.error("--limit must be between 1 and 500")
     if args.action in ("drag", "two-finger-tap", "flick", "wait", "type", "key"):

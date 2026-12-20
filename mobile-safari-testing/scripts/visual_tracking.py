@@ -145,6 +145,41 @@ def window_points(points, start, end):
     return points[max(0, first - 1):last]
 
 
+def watched_series(frames):
+    series = {}
+    for frame in frames:
+        ms = frame["ms"] if "ms" in frame else frame["seconds"] * 1000
+        for el in frame["elements"]:
+            series.setdefault(el["selector"], []).append({
+                "ms": ms, "dy": el.get("y"), "nodeId": el.get("nodeId"),
+                "effectiveVisible": el.get("effectiveVisible")})
+    return series
+
+
+def visible_motion(window):
+    """Measure each continuous visible run independently, including across DOM replacement."""
+    visible = pairs = jumps = 0
+    movement = 0
+    previous = None
+    for point in window:
+        if not point["effectiveVisible"] or point["dy"] is None:
+            previous = None
+            continue
+        visible += 1
+        y = point["dy"]
+        if previous is None or point.get("nodeId") != previous.get("nodeId"):
+            low = high = y
+        else:
+            pairs += 1
+            low, high = min(low, y), max(high, y)
+            movement = max(movement, high - low)
+            jumps += abs(y - previous["dy"]) >= 8
+        previous = point
+    return {"visibleMovementPx": round(movement, 2) if pairs else None,
+            "visibleJumps": jumps if pairs else None,
+            "visibleSamples": visible if any(p["effectiveVisible"] is not None for p in window) else None}
+
+
 def motion(points, start, end):
     """Never bridge missing observations."""
     window = window_points(points, start, end)
@@ -162,7 +197,8 @@ def motion(points, start, end):
             settled = round(since - start, 1)
     # A few successful matches before an occlusion must not read as zero motion.
     enough = len(valid) >= 2 and len(valid) >= .75 * len(window)
-    return {"movementPx": round(max(valid) - min(valid), 2) if enough else None,
+    visibility = visible_motion(window) if points and "effectiveVisible" in points[0] else {}
+    return {**visibility, "movementPx": round(max(valid) - min(valid), 2) if enough else None,
             "largestJumpPx": round(max(jumps), 2) if enough and jumps else None,
             "jumps": sum(delta >= 8 for delta in jumps) if enough and jumps else None,
             "settlingMs": settled if enough else None, "matched": len(valid), "missing": len(window) - len(valid)}
@@ -248,9 +284,9 @@ def track(source, data, boxes):
     touch = first_touch(data)
     start = (touch - data["startSeconds"]) * 1000 if touch is not None else 0
     end = data["durationMs"]
+    watched = watched_series(frames)
     for selector, target in targets.items():
-        dom = [{"ms": t, "dy": el.get("y")} for t, el in zip(times, target.elements)]
-        results[selector] = {"summary": {"dom": motion(dom, start, end),
+        results[selector] = {"summary": {"dom": motion(watched[selector], start, end),
                                          "visual": visual_motion(target.points, start, end)},
                              "calibration": boxes[selector], "points": target.points}
     return results

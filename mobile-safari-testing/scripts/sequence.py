@@ -226,13 +226,12 @@ class Sequence:
                 await asyncio.sleep(.15)
 
 
-async def run_steps(args, udid, measure, evaluate, screenshot=None):
+async def run_steps(args, udid, measure, evaluate, screenshot=None, rsd=None):
     clock = asyncio.get_running_loop().time
     origin = clock()
     sequence = Sequence(args, measure, evaluate, lambda: clock() - origin, screenshot)
     async with AsyncExitStack() as stack:
-        rsd = None
-        if any(s.native for s in args.steps):
+        if rsd is None and any(s.native for s in args.steps):
             rsd = await stack.enter_async_context(UserspaceRsdTunnel(serial=udid, remotepairing_fallback=False))
         try:
             async with sequence.tracing():
@@ -252,14 +251,14 @@ async def run_steps(args, udid, measure, evaluate, screenshot=None):
     return result
 
 
-async def run_plan(args, udid, ios, measure, evaluate, reset, screenshot=None):
+async def run_plan(args, udid, ios, measure, evaluate, reset, screenshot=None, rsd=None):
     async def once(plan):
         if plan.out:
             from screen_record import record
-            return await record(plan, udid, ios, measure, evaluate)
+            return await record(plan, udid, ios, measure, evaluate, rsd)
         if plan.screenshots:
             plan.screenshots.mkdir(parents=True, exist_ok=False)
-        return await run_steps(plan, udid, measure, evaluate, screenshot)
+        return await run_steps(plan, udid, measure, evaluate, screenshot, rsd)
 
     if args.repeat == 1:
         return await once(args)

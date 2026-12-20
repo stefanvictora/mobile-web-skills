@@ -19,6 +19,33 @@ def plan(*flags):
 
 
 class ScenarioTests(unittest.IsolatedAsyncioTestCase):
+    async def test_session_keeps_one_tunnel_for_separate_commands_on_the_same_tab(self):
+        requests = ['["viewport","--watch","#plus"]', '["run","--tap","#editor"]',
+                    '["record","--out","clip","--tap","#done"]', '[]']
+        output = io.StringIO()
+        with patch("sys.stdin", io.StringIO("\n".join(requests))), contextlib.redirect_stdout(output), \
+                patch("iphone.UserspaceRsdTunnel") as tunnel, patch("iphone.on_tab", return_value={}) as execute:
+            async with contextlib.AsyncExitStack() as stack:
+                report = await iphone.session("https://example.test/", "usb", "27", True, None, stack)
+            self.assertEqual(report["completedCommands"], 3)
+            tunnel.assert_called_once()
+            tunnel.return_value.__aexit__.assert_awaited_once()
+            calls = execute.await_args_list
+            self.assertIsNone(calls[0].args[-1])
+            self.assertIs(calls[1].args[-1], calls[2].args[-1])
+            self.assertEqual(calls[2].args[0].url, "https://example.test/")
+            self.assertEqual([json.loads(line).get("command") for line in output.getvalue().splitlines()],
+                             [None, 1, 2, 3])
+
+    async def test_session_stops_before_queued_input_on_failure(self):
+        requests = '["run","--visible","#panel"]\n["run","--tap","#delete"]'
+        with patch("sys.stdin", io.StringIO(requests)), contextlib.redirect_stdout(io.StringIO()), \
+                patch("iphone.on_tab", side_effect=TapError("missing", "no panel")) as execute:
+            async with contextlib.AsyncExitStack() as stack:
+                with self.assertRaises(TapError):
+                    await iphone.session("https://example.test/", "usb", "27", True, None, stack)
+            execute.assert_awaited_once()
+
     async def test_examples_from_help_are_executable_offline(self):
         for action in ("run", "record", "trace"):
             output = io.StringIO()
