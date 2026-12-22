@@ -128,6 +128,8 @@ For keyboard and scroll bugs, add [`--diagnostics`](mobile-safari-testing/SKILL.
 
 The [keyboard scenario](examples/keyboard.json) gives each tap a name. Use [the same file on both versions](docs/development.md#try-the-checkout-on-a-device), then review the transition by name with `review artifacts/before --step "Dismiss keyboard" --out artifacts/detail`. Add `--show-touches` for a separate video illustrating the automated gestures.
 
+For a flash during a view change, use [`--watch-appearance '.backdrop'`](mobile-safari-testing/SKILL.md#check-for-background-flicker). The recorder measures color and brightness in the same screen area even when the view is replaced.
+
 **Before sharing**, check the video and contact sheet for notifications, keyboard suggestions and private URLs. The recorder captures the entire screen.
 
 In the original recording, the keyboard is already off screen in **frame 81**. One frame later, Safari reports a taller viewport and the panel shrinks from **343 to 262 CSS pixels**.

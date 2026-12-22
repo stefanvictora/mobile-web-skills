@@ -126,6 +126,7 @@ class Sequence:
         return prepare_gesture(
             services, self.args.url, step.selector, self.evaluate, step=step,
             direction=step.direction, duration=step.duration, factor=step.factor, axis=step.axis,
+            allow_route_receipt=bool(getattr(self.args, "watch_appearance", False)),
             measure=self.measure, on_dispatch=self.begin, on_complete=self.finish,
         )
 

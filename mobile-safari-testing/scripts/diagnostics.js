@@ -1,4 +1,4 @@
-function diagnostics(url, key, selectors, stacks, watchCaret) {
+function diagnostics(url, key, selectors, stacks, watchCaret, watchAppearance) {
   'use strict';
   if (location.href !== url || document.visibilityState !== 'visible') return false;
   const started = performance.now();
@@ -7,6 +7,7 @@ function diagnostics(url, key, selectors, stacks, watchCaret) {
   const controller = new AbortController();
   const options = {capture: true, passive: true, signal: controller.signal};
   const vv = window.visualViewport;
+  const appearance = new Set(watchAppearance);
   const ids = new WeakMap();
   let nextId = 0, droppedFrames = 0, droppedEvents = 0, request, timer, stopped = false;
   const id = node => {
@@ -67,7 +68,7 @@ function diagnostics(url, key, selectors, stacks, watchCaret) {
     if (frames.length >= 3600) droppedFrames++;
     else {
       const frame = {ms: ms(), innerHeight: window.innerHeight, clientHeight: document.documentElement.clientHeight,
-        visual: visual(), scrollY: window.scrollY, elements: watchedElements(selectors, id)};
+        visual: visual(), scrollY: window.scrollY, elements: watchedElements(selectors, id, appearance)};
       if (watchCaret) {
         try { frame.caret = caret(frame.elements); }
         catch { frame.caret = {source: 'unavailable', rect: null}; }

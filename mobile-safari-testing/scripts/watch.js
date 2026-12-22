@@ -1,4 +1,4 @@
-function watchedElements(selectors, id) {
+function watchedElements(selectors, id, appearance) {
   const viewport = window.visualViewport;
   const styles = new Map();
   function style(node) {
@@ -24,6 +24,7 @@ function watchedElements(selectors, id) {
       (node.checkVisibility?.({contentVisibilityAuto: true, visibilityProperty: true}) ?? true);
     return {selector, found: true, ...(id ? {nodeId: id(node)} : {}), focused: node === document.activeElement,
       x, y, width, height, scrollTop: node.scrollTop, display, visibility, opacity: Number(opacity),
-      effectiveOpacity, effectiveVisible};
+      effectiveOpacity, effectiveVisible,
+      ...(appearance?.has(selector) ? {backgroundColor: style(node).backgroundColor} : {})};
   });
 }

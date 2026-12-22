@@ -97,6 +97,36 @@ test('watched elements include ancestor opacity, layout and viewport visibility'
   assert.deepEqual(rows.map(row => row.effectiveVisible), [true, false, false, false, false]);
 });
 
+test('appearance watches capture background alpha alongside inherited opacity', () => {
+  const {start, window, el, frame} = page();
+  start('test', 'probe', ['#editor', '#other'], false, false, ['#editor']);
+  el.css = {backgroundColor: 'rgba(0, 0, 0, 0.3)'};
+  el.parentElement = {css: {opacity: '0.5'}};
+  frame(10);
+  window.probe.stop();
+  const [watched, plain] = JSON.parse(window.probe.read(0)).frames[0].elements;
+  assert.equal(watched.backgroundColor, el.css.backgroundColor);
+  assert.equal(watched.effectiveOpacity, .5);
+  assert.equal(plain.backgroundColor, undefined);
+  window.probe.release();
+});
+
+test('a same-document route change permits only reading an existing trusted receipt', () => {
+  const code = readFileSync(new URL('../mobile-safari-testing/scripts/selector-tap.js', import.meta.url), 'utf8');
+  const document = {visibilityState: 'visible'};
+  const window = {key: {receipt: {trusted: true}}};
+  const gesture = runInNewContext('(' + code + ')', {window, location: {href: 'next'}, document});
+  const phase = (action, allow = true) => gesture('old', 'button', 'key', action, [], null, null, null, 1, null, allow);
+  assert.equal(phase('receipt').trusted, true);
+  assert.equal(phase('arm').error, 'tab_changed');
+  assert.equal(phase('receipt', false).error, 'tab_changed');
+  document.visibilityState = 'hidden';
+  assert.equal(phase('receipt').error, 'tab_changed');
+  document.visibilityState = 'visible';
+  delete window.key;
+  assert.equal(phase('receipt').error, 'tab_changed');
+});
+
 test('focus metadata distinguishes editable targets without logging their values', () => {
   const {start, window, el} = page();
   start('test', 'probe', [], false, false);

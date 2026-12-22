@@ -118,7 +118,8 @@ async def record(args, udid, ios, measure, evaluate_phase, shared_rsd=None):
     samples = []
     sequence = Sequence(args, measure, evaluate_phase, lambda: clock() - capture.first_received)
     gestures = sequence.results
-    diagnostics = calibration = data = None
+    diagnostics = data = None
+    calibration = {}
     if getattr(args, "diagnostics", False):
         from diagnostics import Diagnostics
         diagnostics = Diagnostics(args, evaluate_phase)
@@ -127,19 +128,26 @@ async def record(args, udid, ios, measure, evaluate_phase, shared_rsd=None):
         result = await measure()
         if not result["visible"]:
             raise ValueError("The test tab left the foreground during recording.")
-        if not diagnostics and capture.ready.is_set():
+        if capture.ready.is_set():
             samples.append({"seconds": round(clock() - capture.first_received, 4),
                             "visual": result["visual"], "elements": result["elements"]})
 
+    async def check_tab():
+        if not diagnostics:
+            return await sample()
+        if args.watch_appearance and diagnostics.offset is not None:
+            # A router may change the URL. The probe belongs to this document only.
+            visible = await evaluate_phase(
+                "key => !!window[key]?.stop && document.visibilityState === 'visible'", diagnostics.key)
+        else:
+            visible = await evaluate_phase("url => location.href === url && document.visibilityState === 'visible'", args.url)
+        if not visible:
+            raise ValueError("The test tab left the foreground during recording.")
+
     async def monitor():
         while True:
-            if diagnostics:
-                if not await evaluate_phase("url => location.href === url && document.visibilityState === 'visible'", args.url):
-                    raise ValueError("The test tab left the foreground during recording.")
-                await asyncio.sleep(.25)
-            else:
-                await sample()
-                await asyncio.sleep(.075)
+            await check_tab()
+            await asyncio.sleep(.25 if diagnostics else .075)
 
     async def scenario(rsd):
         await asyncio.wait_for(capture.ready.wait(), 10)
@@ -153,7 +161,7 @@ async def record(args, udid, ios, measure, evaluate_phase, shared_rsd=None):
                 print(f"Recording is ready. Perform the gesture now ({args.seconds:g} seconds).",
                       file=sys.stderr, flush=True)
             await asyncio.sleep(args.seconds)
-        await sample()
+        await check_tab()
         return clock() - capture.first_received
 
     rotation = stopped_at = None
@@ -166,9 +174,10 @@ async def record(args, udid, ios, measure, evaluate_phase, shared_rsd=None):
             async with DeviceInfoService(rsd) as info, DisplayService(rsd) as service:
                 display = select_display(await info.get_display_info())
                 rotation = display_rotation(display)
-                if diagnostics and args.track_visual:
+                if diagnostics and (args.track_visual or args.watch_appearance):
                     from visual_tracking import calibrate
-                    calibration = await calibrate(rsd, display, args.url, args.track_visual, evaluate_phase)
+                    selectors = list(dict.fromkeys([*args.track_visual, *args.watch_appearance]))
+                    calibration = await calibrate(rsd, display, args.url, selectors, evaluate_phase)
                 transport, address = open_media_receiver(service, (8 * 1024 * 1024, 1024 * 1024))
                 tasks = []
                 try:
@@ -223,7 +232,9 @@ async def record(args, udid, ios, measure, evaluate_phase, shared_rsd=None):
                                               failure=failure.details if failure else None)
             if data is not None:
                 from diagnostics import analyze
-                summary.update(await asyncio.to_thread(analyze, data, work, dest, calibration))
+                tracking = {css: calibration[css] for css in args.track_visual}
+                appearance = {css: calibration[css] for css in args.watch_appearance}
+                summary.update(await asyncio.to_thread(analyze, data, work, dest, tracking, appearance))
             if getattr(args, "watch", None):
                 from visual_tracking import motion, watched_series
                 frames = data.get("frames", []) if data is not None else samples

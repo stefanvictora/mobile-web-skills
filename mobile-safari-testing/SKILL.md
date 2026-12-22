@@ -1,6 +1,6 @@
 ---
 name: mobile-safari-testing
-description: Test web apps in Safari on a USB-connected iPhone or iPad. Inspect interactive controls, replay and trace native gesture or typing scenarios, check keyboard layout and viewport changes, and capture device screenshots. Record UI transitions or review existing screen recordings offline.
+description: Test web apps in Safari on a USB-connected iPhone or iPad. Inspect interactive controls, replay and trace native gesture or typing scenarios, check keyboard layout and viewport changes, and capture device screenshots. Diagnose background flicker, record UI transitions or review existing screen recordings offline.
 ---
 
 # Test a web app in iOS Safari
@@ -220,6 +220,20 @@ The last three diagnostic flags each enable `--diagnostics` automatically. Omit 
 - **Video**. Repeat `--track-visual CSS` for separate targets, for example `--track-visual '.sheet-title' --track-visual '.task-list' --track-visual 'nav'`. Each selector adds a watch. All targets share one calibration and the same decoded frames. Choose unique, visible, high-contrast elements with stable content and horizontal position. The first video frame supplies the templates. Inspect `diagnostics.tracking[selector].points` for vertical displacement in initial CSS pixels. Zoom, occlusion, changing text and repeated patterns can break the match. Check `missing`, null displacements and per-target errors before drawing conclusions. Metrics require at least two valid observations and 75% coverage. Compare `dom` (rectangle y) and `visual` (video) under `summary.tracking[selector]` from the first trusted touch, or from diagnostics start without a touch.
 
 The tracker searches the full height on every frame. When a match is uncertain, it retries using distinctive rows and the DOM position as a hint. Each point includes `confidence`, a heuristic from 0 to 1. Zero means no reliable match. With gaps, `summary.tracking[selector].visual.segments` reports each uninterrupted stretch with at least two matches. Segment times are relative to the analysis start. No step is measured across a gap.
+
+### Check for background flicker
+
+Use `--watch-appearance CSS` on `record`, `run --record` or `trace --record`. It enables diagnostics and adds a watch. Repeat it for a second area that should stay unchanged. Choose a unique, initially visible element with as little moving content as possible. Let both views settle at the ends of the clip.
+
+```powershell
+Invoke-IPhone record $url --tap '#next-view' --watch-appearance '.backdrop' --watch-appearance 'header' --seconds 2 --out artifacts/flicker
+```
+
+The video measurement stays at the **initial screen position** even if the element disappears. A route change in the same document can follow the last tap. Further input requires the original URL. A page reload ends the probe.
+
+- Inspect `summary.appearance[selector]` in `timeline.json`. Check `minBrightness` and `maxBrightness` (0–255), `flashFrames` and `flashes[]`. Use `peakVideoSeconds` to locate a candidate in `video.mp4`. Duration uses the actual frame timestamps. The CLI reports the same metrics under `appearance`. Offline `compare` counts frames in the aligned window using each clip's original references.
+- Check `diagnostics.appearance[selector].points` for each frame's mean RGB, brightness and affected area. The analysis insets the region by 5% on each side and samples a 32 × 32 grid. `changedFrames` counts frames where at least 5% of cells differ from the first frame by 7 or more in any RGB channel. `outsidePercent` counts the area that far outside the range between the first and last colors at each cell. A run with at least 5% outside for up to 300 ms is a possible flash. A smooth fade between endpoint colors normally stays inside this range.
+- Check the orange marks in `viewport-chart.png` against the video. Moving content, overlays and calibration markers before a tap can trigger a match. Small or low-contrast changes and flashes between captured frames can be missed. For transparency, check `backgroundColor` and `effectiveOpacity` in the corresponding DOM frames. Video only shows the composited result.
 
 ### Read keyboard transitions
 

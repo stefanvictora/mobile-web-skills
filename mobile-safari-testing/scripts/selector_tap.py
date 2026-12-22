@@ -156,7 +156,8 @@ async def selector_gesture(udid, url, selector, evaluate_phase, *, rsd=None, **o
 
 @asynccontextmanager
 async def prepare_gesture(services, url, selector, evaluate_phase, *, direction=None, duration=.3, factor=None,
-                          axis=None, measure=None, on_dispatch=None, on_complete=None, step=None):
+                          axis=None, measure=None, on_dispatch=None, on_complete=None, step=None,
+                          allow_route_receipt=False):
     from pymobiledevice3.remote.core_device.device_info import select_display
 
     info, capture, hid = services
@@ -165,7 +166,7 @@ async def prepare_gesture(services, url, selector, evaluate_phase, *, direction=
 
     async def phase(action):
         value = await evaluate_phase(SCRIPT, url, selector, key, action, COLORS, direction, factor, axis,
-                                     step.count if step else 1, step.to if step else None)
+                                     step.count if step else 1, step.to if step else None, allow_route_receipt)
         if isinstance(value, dict) and "error" in value:
             raise TapError(**value)
         return value

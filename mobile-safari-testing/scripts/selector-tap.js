@@ -1,11 +1,14 @@
-function selectorGesture(url, selector, key, action, colors, direction, factor, axis, count = 1, to = null) {
+function selectorGesture(url, selector, key, action, colors, direction, factor, axis, count = 1, to = null,
+                         allowRouteReceipt = false) {
   const state = window[key];
   if (action === 'cleanup') {
     state?.cleanup();
     return true;
   }
   const fail = (error, message, details = {}) => ({error, message, ...details});
-  if (location.href !== url || document.visibilityState !== 'visible')
+  // Only a completed gesture in this same document can be read after a route change.
+  const routed = allowRouteReceipt && action === 'receipt' && state?.receipt?.trusted;
+  if ((!routed && location.href !== url) || document.visibilityState !== 'visible')
     return fail('tab_changed', 'The test URL left the foreground.');
   if (action === 'receipt') return state?.receipt ?? null;
 

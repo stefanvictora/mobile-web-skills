@@ -5,10 +5,11 @@ from fractions import Fraction
 import av
 from PIL import Image, ImageDraw, ImageOps
 
+from appearance import metrics as appearance_metrics
 from diagnostics import touch_times, visual_series
 from keyboard_transition import focus_changes
 from video_review import output_bundle
-from visual_tracking import motion, visual_motion, watched_series
+from visual_tracking import motion, visual_motion, watched_series, window_points
 
 
 def anchors(timeline):
@@ -58,6 +59,9 @@ def metrics(timeline, anchor, duration):
     result = {name: motion(points, start, end) for name, points in series.items()}
     for selector, points in visual_series(data).items():
         result["video y " + selector] = visual_motion(points, start, end)
+    for selector, region in data.get("appearance", {}).items():
+        points = window_points(region.get("points", []), start, end)
+        result["appearance " + selector] = appearance_metrics(points)
     return result
 
 
@@ -69,9 +73,13 @@ def comparison_rows(before, after):
     rows = [row("keyboard", "focusTransfers", before["focusTransfers"], after["focusTransfers"])]
     left, right = before["metrics"], after["metrics"]
     for name in dict.fromkeys([*left, *right]):
-        if not name.startswith(("DOM y ", "video y ")):
+        if name.startswith("appearance "):
+            keys = ("minBrightness", "maxBrightness", "changedFrames", "flashFrames")
+        elif name.startswith(("DOM y ", "video y ")):
+            keys = ("visibleMovementPx", "visibleJumps", "movementPx", "jumps")
+        else:
             continue
-        for key in ("visibleMovementPx", "visibleJumps", "movementPx", "jumps"):
+        for key in keys:
             a, b = left.get(name, {}).get(key), right.get(name, {}).get(key)
             if a is not None or b is not None:
                 rows.append(row(name, key, a, b))
@@ -87,7 +95,9 @@ def paint(image, frame, side, caption):
 
 def write_summary(path, report):
     labels = {"focusTransfers": "Focus transfers", "visibleMovementPx": "Visible movement (px)",
-              "visibleJumps": "Visible jumps", "movementPx": "Movement (px)", "jumps": "Jumps"}
+              "visibleJumps": "Visible jumps", "movementPx": "Movement (px)", "jumps": "Jumps",
+              "minBrightness": "Minimum brightness", "maxBrightness": "Maximum brightness",
+              "changedFrames": "Changed frames", "flashFrames": "Possible flash frames"}
     lines = ["# Safari recording comparison", "",
              f"Aligned at {report['align']} #{report['occurrence']} for {report['durationSeconds']:.3f} s.",
              "", "| Series | Metric | Before | After | Change |", "| --- | --- | ---: | ---: | ---: |"]

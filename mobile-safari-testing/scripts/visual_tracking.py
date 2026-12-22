@@ -10,6 +10,7 @@ import av
 from PIL import Image, ImageChops, ImageStat
 from pymobiledevice3.remote.core_device.screen_capture_service import ScreenCaptureService
 
+from appearance import Appearance
 from diagnostics import first_touch
 from selector_tap import SCRIPT, COLORS, TapError, locate_marker
 
@@ -249,28 +250,39 @@ class Target:
         self.points.append({"ms": ms, "dy": dy, "error": error, "confidence": confidence})
 
 
-def track(source, data, boxes):
+def track(source, data, boxes, appearance_boxes):
     """Decode and orient each video frame once for all calibrated targets."""
     frames = data["frames"]
     times = [f["ms"] for f in frames]
-    panel = next(iter(boxes.values()))
+    panel = next(iter((boxes or appearance_boxes).values()))
     width = max(1, round(panel["cssWidth"]))
     height = max(1, round(panel["cssHeight"]))
     targets, results = {}, {}
+    regions = {css: Appearance(box) for css, box in appearance_boxes.items()}
+
+    def elements(selector):
+        return [next(e for e in f["elements"] if e["selector"] == selector) for f in frames]
+
     with av.open(str(source)) as video:
         for i, frame in enumerate(video.decode(video=0)):
             size = (height, width) if frame.rotation % 180 else (width, height)
             small = frame.reformat(width=size[0], height=size[1], format="rgb24")
-            image = small.to_image().rotate(frame.rotation, expand=True).convert("L")
+            rgb = small.to_image().rotate(frame.rotation, expand=True)
             if not i:
                 origin = frame.time
+            seconds = frame.time - origin
+            ms = round((seconds - data["startSeconds"]) * 1000, 2)
+            for region in regions.values():
+                region.observe(rgb, ms, seconds)
+            if not boxes or (i and not targets):
+                continue
+            image = rgb.convert("L")
+            if not i:
                 for selector, box in boxes.items():
-                    elements = [next(e for e in f["elements"] if e["selector"] == selector) for f in frames]
                     try:
-                        targets[selector] = Target(image, box, elements)
+                        targets[selector] = Target(image, box, elements(selector))
                     except ValueError as exc:
                         results[selector] = {"summary": {"error": str(exc)}}
-            ms = round((frame.time - origin - data["startSeconds"]) * 1000, 2)
             index = max(0, bisect.bisect_right(times, ms) - 1)
             offset_delta = frames[index]["visual"]["offsetTop"] - frames[0]["visual"]["offsetTop"]
             for selector, target in list(targets.items()):
@@ -279,8 +291,11 @@ def track(source, data, boxes):
                 except ValueError as exc:
                     results[selector] = {"summary": {"error": str(exc)}}
                     del targets[selector]
-            if not targets:
+            if not targets and not regions:
                 break
+    appearance = {css: region.result(elements(css)) for css, region in regions.items()}
+    if not targets:
+        return results, appearance
     touch = first_touch(data)
     start = (touch - data["startSeconds"]) * 1000 if touch is not None else 0
     end = data["durationMs"]
@@ -289,4 +304,4 @@ def track(source, data, boxes):
         results[selector] = {"summary": {"dom": motion(watched[selector], start, end),
                                          "visual": visual_motion(target.points, start, end)},
                              "calibration": boxes[selector], "points": target.points}
-    return results
+    return results, appearance

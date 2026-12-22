@@ -412,6 +412,8 @@ def arguments(argv=None):
             cmd.add_argument("--watch-caret", action="store_true", help="sample selection and caret geometry (implies --diagnostics)")
             cmd.add_argument("--track-visual", action="append", default=[], metavar="CSS",
                              help="track a visible element vertically in video (repeatable, implies --diagnostics)")
+            cmd.add_argument("--watch-appearance", action="append", default=[], metavar="CSS",
+                             help="detect flashes and color changes in the initial screen area of CSS (repeatable, implies --diagnostics)")
             cmd.add_argument("--check", action="store_true", help="validate syntax offline without device access or file output")
             cmd.add_argument("--events", action="store_true", default=action == "trace",
                              help="trace touch, focus, scroll, viewport, DOM and errors")
@@ -493,14 +495,16 @@ def arguments(argv=None):
             parser.error("--selector requires nonempty CSS")
         args.steps = (Step(args.action, args.selector, None, .3, None, None, args.duration),)
     if args.action in ("trace", "run", "record"):
-        if any(not css.strip() for css in args.track_visual):
-            parser.error("--track-visual requires a nonempty CSS selector")
-        args.track_visual = list(dict.fromkeys(args.track_visual))
-        if args.stacks or args.watch_caret or args.track_visual:
+        for flag in ("track_visual", "watch_appearance"):
+            selectors = getattr(args, flag)
+            if any(not css.strip() for css in selectors):
+                parser.error(f"--{flag.replace('_', '-')} requires a nonempty CSS selector")
+            setattr(args, flag, list(dict.fromkeys(selectors)))
+        if args.stacks or args.watch_caret or args.track_visual or args.watch_appearance:
             args.diagnostics = True
         if args.diagnostics and not args.out:
-            parser.error("--diagnostics, --stacks, --watch-caret and --track-visual require a recording (--record NEW_DIR)")
-        args.watch = list(dict.fromkeys([*args.watch, *args.track_visual]))
+            parser.error("--diagnostics, --stacks, --watch-caret, --track-visual and --watch-appearance require a recording (--record NEW_DIR)")
+        args.watch = list(dict.fromkeys([*args.watch, *args.track_visual, *args.watch_appearance]))
         if args.seconds is not None and not (args.out or args.events):
             parser.error("--seconds requires recording or tracing, use --wait for a delay")
         if args.seconds is None:
